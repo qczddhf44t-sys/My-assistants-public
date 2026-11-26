@@ -1,0 +1,26 @@
+name: personal-assistant
+services:
+  desktop:
+    image: personal-assistant-desktop:local
+    build: ./desktop
+    environment:
+      DESKTOP_TOKEN: ${DESKTOP_TOKEN:?Run node scripts/setup-local.mjs first}
+    ports:
+      - 127.0.0.1:8090:8090
+      - 127.0.0.1:6080:6080
+    volumes:
+      - desktop-data:/data
+    shm_size: 512mb
+    mem_limit: 4g
+    pids_limit: 512
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8090/health]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+volumes:
+  desktop-data:

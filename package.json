@@ -1,0 +1,31 @@
+{
+  "name": "grokbot",
+  "private": true,
+  "description": "Personal assistant based on grokbot-clone, with persistent jobs and optional providers",
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w server & npm run dev -w web",
+    "build": "npm run build -w web && npm run build -w server",
+    "start": "npm run start -w server",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
+    "lint": "eslint server/src web/src",
+    "test": "NODE_ENV=test node --import tsx --test --test-concurrency=1 tests/unit/*.test.ts",
+    "local": "node scripts/local.mjs",
+    "backup": "node --env-file=.env scripts/backup.mjs",
+    "monitor": "node --env-file=.env scripts/monitor.mjs",
+    "test:restart": "node tests/restart.mjs",
+    "test:desktop": "node --env-file=.env tests/real-desktop.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.14.0",
+    "typescript-eslint": "^8.72.2"
+  },
+  "type": "module"
+}

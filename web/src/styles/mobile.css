@@ -1,0 +1,166 @@
+/* ---------- Phone chat layout (≤700px). Desktop keeps the classic header and chip rows. ---------- */
+
+/* Phone-only controls stay hidden on larger screens. */
+.composer__settings-btn,
+.composer__sheet-head,
+.composer__sheet-label,
+.composer__sheet-hint,
+.composer__sheet-scrim,
+.composer__sheet-emergency-stop { display: none; }
+.composer__mac-summary-state { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--color-text-tertiary, var(--color-text-secondary)); }
+
+@media (max-width: 700px) {
+  /* The chat header replaces the app toolbar while a chat is open. */
+  .app.is-chat-view { padding-top: 0; }
+  .app.is-chat-view > .mobile-toolbar { display: none; }
+  .app.is-chat-view > .sidebar { top: 0; height: 100%; padding-top: env(safe-area-inset-top); }
+  .app.is-chat-view > .mobile-nav-scrim { inset: 0; }
+  /* The side panel becomes a full-screen sheet so the computer view has room. */
+  .app.has-details > .details,
+  .app > .details {
+    position: fixed; inset: 0; top: 0; right: 0; bottom: 0; left: 0;
+    display: flex; width: 100%; max-width: 100%; height: 100%; height: 100dvh;
+    z-index: 80; border-left: none; border-radius: 16px 16px 0 0;
+    box-shadow: 0 -12px 40px #00000059;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--color-bg-chrome);
+    animation: sheetUp 280ms var(--ease-out);
+  }
+  .details__hero { padding-top: 4px; }
+  .details__open { min-height: 36px; padding: 6px 14px; }
+
+  .mobile-toolbar button { min-width: 44px; min-height: 44px; }
+
+  .chat.chat--phone { min-width: 0; width: 100%; max-width: 100%; overflow-x: hidden; }
+
+  /* One slim header row: ☰ | avatar · name + model chip | ⋯ pinned in a 44px end column
+     so a long bot name can never wrap or push the menu off-screen. */
+  .chat.chat--phone > .chat__header--phone {
+    position: relative; order: -1; flex: 0 0 auto; z-index: 6;
+    box-sizing: border-box; width: 100%; max-width: 100%; min-width: 0;
+    height: auto; min-height: calc(56px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) max(4px, env(safe-area-inset-right)) 0 max(4px, env(safe-area-inset-left));
+    display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; grid-template-rows: auto;
+    align-items: center; column-gap: 2px; flex-wrap: nowrap;
+    background: var(--color-bg-chrome); border-bottom: 0.5px solid var(--color-border-tertiary);
+    pointer-events: auto;
+  }
+  .chat__hdr-btn {
+    flex: 0 0 auto; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px;
+    color: var(--color-ink); background: transparent;
+  }
+  .chat__hdr-btn:active, .chat__hdr-btn[aria-expanded="true"] { background: var(--color-bg-hover, rgba(0,0,0,0.06)); }
+  .chat__ident { min-width: 0; max-width: 100%; overflow: hidden; display: flex; align-items: center; gap: 8px; }
+  .chat__ident-anchor { position: relative; flex: 0 0 auto; display: inline-flex; }
+  .chat__ident-main { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; }
+  .chat__ident-text { flex: 1 1 0; min-width: 0; overflow: hidden; display: flex; flex-direction: column; align-items: stretch; gap: 1px; }
+  .chat__ident-name {
+    max-width: 100%; min-width: 0; overflow: hidden; display: flex; align-items: center; gap: 6px;
+    font-size: 15px; font-weight: 600; line-height: 20px; color: var(--color-ink);
+  }
+  .chat__ident-name-text { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chat__ident-badge { flex: none; font-size: 10px; font-weight: 600; line-height: 14px; padding: 0 6px; border-radius: 999px; background: var(--color-primary); color: var(--color-on-primary); }
+  .chat__ident-text .chat__model-anchor { max-width: 100%; min-width: 0; }
+  .chat__header--phone .chat__model-btn.is-compact {
+    position: relative; max-width: 100%; min-width: 0; min-height: 0; margin: 0; padding: 1px 8px 1px 7px; gap: 4px;
+    font-size: 12px; line-height: 18px; font-weight: 500; color: var(--color-text-secondary, var(--color-muted));
+    background: var(--color-bg-tertiary); border: 0.5px solid var(--color-border-tertiary);
+  }
+  .chat__header--phone .chat__model-btn.is-compact::after { content: ''; position: absolute; inset: -10px -6px; } /* 44px hit area */
+  .chat__header--phone .chat__model-btn.is-compact .chat__model-text { max-width: 100%; }
+  .chat__header--phone .chat-effort__trigger { min-height: 44px; }
+  @media (max-width: 370px) {
+    .chat__header--phone .chat-effort__trigger span { display: none; }
+    .chat__header--phone .chat-effort__trigger { min-width: 44px; justify-content: center; }
+    .chat--phone .composer__settings-label { display: none; }
+  }
+  .chat__overflow-anchor { position: relative; justify-self: end; width: 44px; flex: 0 0 auto; display: inline-flex; }
+  .menu.menu--viewport .menu__item { min-height: 44px; }
+
+  /* Messages: cap the wrap (definite % of the transcript), not the bubble (cyclic % was collapsing bubbles on iOS). */
+  .chat--phone .transcript { padding: 12px max(12px, env(safe-area-inset-right)) 12px max(12px, env(safe-area-inset-left)); overflow-x: hidden; }
+  .chat--phone .transcript__col { width: 100%; max-width: 100%; }
+  .chat--phone .group { max-width: 100%; }
+  .chat.chat--phone .bubble-wrap { max-width: 85%; width: fit-content; box-sizing: border-box; }
+  .chat.chat--phone .bubble { width: fit-content; max-width: 100%; min-width: auto; box-sizing: border-box; word-break: normal; overflow-wrap: break-word; }
+  .chat--phone .bubble__speak, .chat--phone .bubble__time { display: none; }
+
+  /* Composer: input on top, actions underneath (like the ChatGPT app). */
+  .chat--phone .composer-area { padding: 6px max(10px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom) + var(--keyboard-inset, 0px)) max(10px, env(safe-area-inset-left)); }
+  .chat--phone .composer { flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 6px 6px; border-radius: 22px; }
+  .chat--phone .composer__left { display: contents; }
+  .chat--phone .composer__input { order: 0; flex: 1 0 100%; padding: 10px 8px 4px; font-size: 16px; line-height: 22px; }
+  .chat--phone .composer__plus-anchor { order: 1; padding: 0; }
+  .chat--phone .composer__settings-btn { order: 2; }
+  .chat--phone .composer__right { order: 3; margin-left: auto; padding: 0; gap: 6px; }
+  .chat--phone .composer__btn, .chat--phone .composer__cta { width: 40px; height: 40px; }
+  .chat--phone .composer__talk { height: 40px; padding: 0 12px; font-size: 14px; }
+  .chat--phone .composer__btn, .chat--phone .composer__cta, .chat--phone .composer__talk, .chat--phone .composer__settings-btn { position: relative; }
+  .chat--phone .composer__btn::after, .chat--phone .composer__cta::after, .chat--phone .composer__talk::after, .chat--phone .composer__settings-btn::after { content: ''; position: absolute; inset: -2px; }
+  .chat--phone .composer__templates { margin-bottom: 6px; }
+  .chat--phone .composer__templates button:not(.composer__templates-hide) { min-height: 36px; padding: 8px 12px; font-size: 13px; }
+  .chat--phone .composer__templates-hide { width: 36px; height: 36px; }
+
+  /* Settings pill: shield coloured by permission mode. */
+  .chat--phone .composer__settings-btn {
+    display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px 0 10px; border-radius: 999px;
+    font-size: 13px; font-weight: 500; color: var(--color-text-secondary);
+    background: var(--color-bg-tertiary); box-shadow: var(--color-border-tertiary) 0 0 0 0.5px inset;
+  }
+  .composer__settings-btn.is-never_ask { color: var(--color-danger-text, #c0362c); }
+  .composer__settings-btn.is-ask_risky svg { color: #c78a12; }
+  .composer__settings-btn.is-always_ask svg { color: #2f9e5b; }
+  .composer__settings-btn .composer__mac-dot { flex: none; }
+
+  /* Chip rows collapse into a bottom sheet. */
+  .chat--phone .composer__permissions { display: none; }
+  .chat--phone .composer__sheet-scrim { display: block; position: fixed; inset: 0; z-index: 60; background: #0007; border: 0; }
+  .chat--phone .composer__permissions.is-sheet-open {
+    display: flex; flex-direction: column; align-items: stretch; gap: 8px;
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 61; max-width: none; margin: 0;
+    max-height: 82dvh; overflow-y: auto; overscroll-behavior: contain;
+    padding: 8px max(18px, env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+    background: var(--color-bg-pane); border-radius: 22px 22px 0 0; box-shadow: 0 -12px 40px #0004;
+    animation: sheet-up 180ms var(--ease-out, ease-out);
+  }
+  @keyframes sheet-up { from { transform: translateY(24px); opacity: 0; } }
+  .composer__permissions.is-sheet-open .composer__sheet-head { display: flex; align-items: center; justify-content: space-between; position: relative; padding-top: 12px; }
+  .composer__permissions.is-sheet-open .composer__sheet-emergency-stop {
+    display: flex; align-items: center; justify-content: center; width: 100%; min-height: 44px;
+    padding: 10px 14px; border-radius: 12px; border: 0; font-size: 14px; font-weight: 600;
+    background: var(--color-danger-bg, #fee2e2); color: var(--color-danger-text, #dc2626);
+  }
+  .composer__permissions.is-sheet-open .composer__sheet-head::before { content: ''; position: absolute; top: 0; left: 50%; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--color-border-secondary); }
+  .composer__sheet-head strong { font-size: 17px; font-weight: 600; }
+  .composer__sheet-head button { min-height: 44px; padding: 0 6px 0 16px; font-size: 16px; font-weight: 600; color: var(--bot-action, var(--color-primary)); }
+  .composer__permissions.is-sheet-open .composer__sheet-label { display: block; margin-top: 8px; font-size: 12px; font-weight: 600; letter-spacing: .02em; color: var(--color-text-tertiary, var(--color-text-secondary)); }
+  .composer__permissions.is-sheet-open .composer__sheet-hint { display: block; font-size: 12px; line-height: 17px; color: var(--color-text-secondary); }
+  .composer__permissions.is-sheet-open select { width: 100%; min-height: 44px; font-size: 16px; padding: 8px 12px; border-radius: 12px; }
+  .composer__permissions.is-sheet-open .composer__mac-access { display: block; margin: 0; font-size: 15px; }
+  .composer__permissions.is-sheet-open .composer__mac-access summary { display: flex; justify-content: space-between; min-height: 44px; padding: 0 14px; border-radius: 12px; }
+  .composer__permissions.is-sheet-open .composer__mac-panel { position: static; width: auto; margin-top: 8px; box-shadow: none; font-size: 14px; }
+  .composer__permissions.is-sheet-open .composer__mac-panel button { min-height: 40px; }
+  .composer__permissions.is-sheet-open .composer__mac-panel label { min-height: 36px; }
+  .composer__permissions.is-sheet-open .composer__mac-panel input[type="text"] { font-size: 16px; }
+  .composer__permissions.is-sheet-open .composer__memory-switches { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 0; }
+  .composer__permissions.is-sheet-open .composer__memory-btn { min-height: 44px; font-size: 14px; border-radius: 12px; white-space: normal; }
+  .composer__permissions.is-sheet-open .composer__permission-hint { display: none; }
+
+  .chat--phone ~ .toast, .chat--phone .toast { max-width: calc(100vw - 32px); }
+}
+
+@media (max-width: 700px) {
+  /* Status row: visually small controls, ≥36px tap targets. */
+  .chat--phone .status-row__line { min-height: 36px; gap: 8px; }
+  .chat--phone .status-row__text { flex: 1 1 auto; }
+  .chat--phone .status-row__actions { gap: 0; margin-left: auto; }
+  .chat--phone .status-row__btn { min-width: 36px; height: 36px; padding: 0 8px; }
+  .chat--phone .status-row__details span { display: none; }
+  .chat--phone .status-row__log { margin-right: 4px; }
+}
+
+@keyframes sheetUp { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .app.has-details > .details, .app > .details { animation: none; }
+}

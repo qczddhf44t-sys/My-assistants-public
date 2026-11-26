@@ -1,0 +1,27 @@
+node_modules/
+node_modules
+node_modules.offloaded/
+node_modules.previous-*/
+dist/
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+data/
+.local/
+*.tar.gz
+.DS_Store
+design/
+docs/research/
+docs/INTERNAL-*.md
+docs/SPEC.md
+web/screenshots/
+tests/out/
+graphify-out/
+start-local.mjs
+
+# Native app build products
+desktop/macos/build/
+desktop/ios/build/
+desktop/ios/DerivedData/

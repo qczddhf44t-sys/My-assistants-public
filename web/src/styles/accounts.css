@@ -1,0 +1,221 @@
+/* AI models / account cards — use theme tokens so light and dark both stay readable. */
+.accounts-panel { display: grid; gap: 20px; }
+.accounts-intro {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(240px, 340px);
+  gap: 24px;
+  align-items: start;
+  padding: 20px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: 16px;
+  background: var(--color-bg-sidebar);
+}
+.accounts-intro h2, .account-provider h3 { margin: 0 0 8px; }
+.accounts-intro p, .account-provider small, .account-empty { color: var(--color-text-secondary); line-height: 1.5; }
+.accounts-intro__copy h2 { margin: 0 0 8px; }
+.accounts-intro__copy p { margin: 0; max-width: 60ch; }
+.accounts-intro label small { color: var(--color-text-secondary); line-height: 1.45; }
+.accounts-panel label { display: grid; gap: 7px; font-size: 13px; color: var(--color-text-primary); }
+
+.accounts-panel input,
+.accounts-panel select,
+.accounts-panel textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: 9px;
+  background: var(--color-bg-pane);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+}
+.accounts-panel input::placeholder,
+.accounts-panel textarea::placeholder { color: var(--color-text-quaternary); }
+.accounts-panel input:focus,
+.accounts-panel select:focus,
+.accounts-panel textarea:focus {
+  outline: none;
+  border-color: var(--color-border-focus);
+  box-shadow: 0 0 0 3px #1E86FC22;
+}
+.accounts-panel option { background: var(--color-bg-pane); color: var(--color-text-primary); }
+.accounts-panel option:disabled { color: var(--color-text-tertiary); }
+
+.accounts-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 16px; }
+.account-provider {
+  border: 1px solid var(--color-border-secondary);
+  border-radius: 16px;
+  padding: 18px;
+  min-width: 0;
+  background: var(--color-bg-elevated);
+}
+.account-provider header { display: flex; gap: 12px; align-items: start; justify-content: space-between; }
+.account-provider header > div { display: grid; gap: 4px; min-width: 0; }
+.account-provider header h3 { margin: 0 0 2px; }
+.account-provider header button { flex-shrink: 0; white-space: nowrap; }
+.account-count { font-size: 12px; color: var(--color-text-secondary); margin-top: 3px; }
+
+.account-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  padding-top: 16px;
+  margin-top: 16px;
+  border-top: 1px solid var(--color-border-tertiary);
+}
+.account-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
+.account-title label { min-width: 0; }
+.account-state {
+  font-size: 12px;
+  width: fit-content;
+  border-radius: 20px;
+  padding: 4px 9px;
+  white-space: nowrap;
+  align-self: end;
+  margin-bottom: 4px;
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-secondary);
+}
+.account-state--verified, .account-state--connected {
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+}
+.account-state--error {
+  background: var(--color-danger-bg);
+  color: var(--color-danger-text);
+}
+
+.account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.account-actions button,
+.account-provider header button {
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: 8px;
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.account-actions button:hover:not(:disabled),
+.account-provider header button:hover:not(:disabled) {
+  background: var(--color-bg-secondary-hover);
+}
+.account-actions .cfg-btn--primary {
+  background: var(--color-primary);
+  color: var(--color-bg-chrome);
+  border-color: transparent;
+}
+.account-actions .cfg-btn--primary:hover:not(:disabled) { background: var(--color-bg-primary-hover); }
+.accounts-panel button:disabled { opacity: .5; cursor: wait; }
+
+.account-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--color-border-tertiary);
+}
+.accounts-note, .accounts-login { padding: 16px; border-radius: 12px; background: var(--color-bg-subtle); color: var(--color-text-primary); }
+.accounts-note--error { background: var(--color-danger-bg); color: var(--color-danger-text); }
+.accounts-error { color: var(--color-danger-text); font-size: 13px; margin: 0; }
+.accounts-login strong { font-size: 22px; letter-spacing: 2px; }
+
+@media (max-width: 680px) {
+  .accounts-intro { grid-template-columns: 1fr; gap: 16px; }
+  .account-title { grid-template-columns: 1fr; }
+  .account-provider header { align-items: center; }
+}
+
+.accounts-login {
+  display: grid;
+  gap: 20px;
+  padding: 24px;
+  border: 1px solid color-mix(in srgb, var(--color-border-focus) 35%, var(--color-border-secondary));
+  border-radius: 20px;
+  background: var(--color-bg-sidebar);
+  box-shadow: var(--shadow-card, 0 12px 36px #00000014);
+}
+.accounts-login__heading h3 { font-size: 21px; margin: 5px 0 7px; }
+.accounts-login__heading p, .accounts-login__steps small { margin: 0; color: var(--color-text-secondary); line-height: 1.5; }
+.accounts-login__step { font-size: 11px; letter-spacing: .12em; font-weight: 700; color: var(--color-text-secondary); }
+.accounts-login__steps { list-style: none; display: grid; gap: 12px; margin: 0; padding: 0; }
+.accounts-login__steps li {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--color-border-secondary);
+  border-radius: 14px;
+  background: var(--color-bg-pane);
+}
+.accounts-login__steps li > span {
+  width: 28px; height: 28px; display: grid; place-items: center;
+  border-radius: 50%; font-weight: 700;
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-primary);
+}
+.accounts-login__steps li > div { display: grid; gap: 7px; }
+.accounts-login__link { width: fit-content; margin-top: 4px; text-decoration: none; font-weight: 650; }
+.accounts-login__code { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.accounts-login__code code {
+  font-size: clamp(21px, 3vw, 28px);
+  letter-spacing: .12em;
+  font-weight: 750;
+  padding: 9px 14px;
+  border-radius: 10px;
+  background: var(--color-bg-pane);
+  color: var(--color-text-primary);
+  border: 1px solid var(--color-border-secondary);
+  user-select: all;
+}
+.accounts-login__waiting { display: flex; align-items: center; gap: 9px; margin: 0; color: var(--color-text-secondary); font-size: 13px; }
+.accounts-login__pulse { width: 9px; height: 9px; border-radius: 50%; background: var(--color-warn); box-shadow: 0 0 0 4px var(--color-warn-bg); animation: accounts-pulse 1.8s infinite; }
+.accounts-login__cancel { justify-self: start; background: transparent; border: 0; color: var(--color-text-secondary); padding: 4px 0; cursor: pointer; }
+.accounts-login__cancel:hover { color: var(--color-text-primary); }
+@keyframes accounts-pulse { 50% { box-shadow: 0 0 0 8px transparent; } }
+@media (prefers-reduced-motion: reduce) { .accounts-login__pulse { animation: none; } }
+@media (max-width: 560px) {
+  .accounts-login { padding: 18px; }
+  .accounts-login__steps li { padding: 13px; }
+  .accounts-login__code { align-items: flex-start; flex-direction: column; }
+  .account-actions button { flex: 1 1 calc(50% - 8px); min-width: 0; }
+}
+
+.model-rankings { margin-top: 28px; }
+.model-rankings__head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.model-rankings__head h2 { margin: 0; font-size: 18px; }
+.model-rankings__head p { margin: 4px 0 0; font-size: 13px; color: var(--color-text-tertiary, #6b7280); max-width: 40rem; }
+.model-rankings__tabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.model-rankings__tab { border: 1px solid var(--color-border-secondary); background: transparent; border-radius: 999px; padding: 6px 12px; font: inherit; font-size: 13px; cursor: pointer; color: var(--color-text-primary); }
+.model-rankings__tab:hover:not(.is-active) { background: var(--color-bg-hover); }
+.model-rankings__tab.is-active { background: var(--color-primary); color: var(--color-on-primary); border-color: transparent; font-weight: 500; }
+.model-rankings__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.model-rankings__row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--color-bg-hover, rgba(0,0,0,0.04)); min-height: 48px; }
+.model-rankings__row.is-dim { opacity: 0.5; }
+.model-rankings__row.is-unranked { background: transparent; border: 1px dashed var(--color-border-secondary); }
+.model-rankings__handle { cursor: grab; color: var(--color-text-tertiary, #9ca3af); font-size: 16px; padding: 4px; border: 0; background: transparent; }
+.model-rankings__rank { flex: none; width: 1.5rem; font-variant-numeric: tabular-nums; font-size: 13px; color: var(--color-text-tertiary, #6b7280); }
+.model-rankings__main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.model-rankings__name { display: block; font-size: 14px; line-height: 18px; }
+.model-rankings__sub { display: block; font-size: 12px; color: var(--color-text-tertiary, #6b7280); }
+.model-rankings__moves { display: flex; gap: 4px; }
+.model-rankings__moves button { min-width: 36px; min-height: 36px; border: 1px solid var(--color-border-secondary); border-radius: 8px; background: var(--color-bg-elevated); color: var(--color-text-primary); font-size: 16px; cursor: pointer; }
+.model-rankings__moves button:hover:not(:disabled) { background: var(--color-bg-elevated-hover); }
+.model-rankings__moves button:disabled { opacity: 0.35; cursor: default; }
+.model-rankings__section-label { margin: 16px 0 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--color-text-tertiary, #6b7280); }
+@media (min-width: 800px) {
+  .model-rankings__moves { opacity: 0.7; }
+}

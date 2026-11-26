@@ -1,0 +1,115 @@
+name: personal-assistant
+services:
+  app:
+    build: {context: .., dockerfile: deploy/Dockerfile}
+    env_file: ../.env
+    environment:
+      APP_RELEASE: ${APP_RELEASE:-manual}
+      HONCHO_URL: http://api:8000
+      HONCHO_TOKEN: ${HONCHO_TOKEN:-}
+      HOST: 0.0.0.0
+      DEV_LOGIN: '0'
+      DB_PATH: /app/data/assistant.db
+      FILES_PATH: /app/data/files
+      ASSISTANT_CODEX_HOME: /app/data/codex
+      ASSISTANT_CODEX_BIN: /app/node_modules/.bin/codex
+      ASSISTANT_AGY_HOME: /app/data/agy
+      ASSISTANT_AGY_BIN: /usr/local/bin/agy
+      DESKTOP_URL: http://desktop:8090
+      DESKTOP_WS: ws://desktop:6080
+      KOKORO_URL: http://tts:8880
+    volumes: [app-data:/app/data]
+    expose: ['8787']
+    mem_limit: 3g
+    pids_limit: 256
+    restart: unless-stopped
+    depends_on:
+      desktop: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8787/api/health]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+  desktop:
+    build: ./desktop
+    environment:
+      DESKTOP_TOKEN: ${DESKTOP_TOKEN:?Set a private desktop token}
+    expose: ['8090', '6080']
+    volumes: [desktop-data:/data]
+    shm_size: 512mb
+    mem_limit: 6g
+    pids_limit: 768
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8090/health]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+  tts:
+    image: ghcr.io/remsky/kokoro-fastapi-cpu:v0.10.0
+    # Internal only — the public Caddy proxy never publishes this port.
+    expose: ['8880']
+    environment:
+      DEVICE_TYPE: cpu
+      USE_GPU: 'false'
+      DOWNLOAD_MODEL: 'false'
+      MODEL_DIR: /data/models
+      DEFAULT_VOICE: af_heart
+      ENABLE_WEB_PLAYER: 'false'
+      CORS_ENABLED: 'false'
+      API_LOG_LEVEL: WARNING
+      WEB_CONCURRENCY: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    volumes: [tts-models:/data/models]
+    user: root
+    entrypoint: ['/bin/sh', '-c']
+    command:
+      - |
+        set -eu
+        mkdir -p /data/models
+        if [ ! -e /data/models/v1_0 ] && [ -d /app/api/src/models ]; then
+          cp -a /app/api/src/models/. /data/models/
+        fi
+        chown -R appuser:appuser /data/models || true
+        export MODEL_DIR=/data/models
+        export DOWNLOAD_MODEL=false
+        exec python -m uvicorn api.src.main:app --host 0.0.0.0 --port 8880 --log-level warning
+    mem_limit: 3g
+    cpus: 2.0
+    pids_limit: 128
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:8880/health]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 180s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+  https:
+    image: caddy:2
+    environment:
+      ASSISTANT_DOMAIN: ${ASSISTANT_DOMAIN:?Set the domain pointing to this server}
+    ports: ['443:443','80:80']
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [app]
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+volumes:
+  app-data:
+  desktop-data:
+  tts-models:
+  caddy-data:
+  caddy-config:

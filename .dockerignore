@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+node_modules
+.local
+data
+**/dist
+**/node_modules
+*.tar.gz
+tests
+
+**/node_modules.offloaded

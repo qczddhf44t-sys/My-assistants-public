@@ -1,0 +1,26 @@
+{
+  "testedAt": "2026-11-12T02:54:27.979Z",
+  "desktop": {
+    "status": "passed",
+    "architecture": "aarch64",
+    "screenshot": "tests/out/real-desktop.jpg",
+    "browser": true,
+    "keyboard": true,
+    "mouse": true,
+    "terminal": true,
+    "fileTransfer": true,
+    "visiblePageTitle": "Example Domain - Chromium",
+    "cancellation": true,
+    "authenticatedViewer": true,
+    "unauthenticatedViewerDenied": true
+  },
+  "publicSourceReader": {
+    "status": "passed",
+    "url": "https://example.com/"
+  },
+  "realAI": {
+    "status": "blocked",
+    "reason": "Fresh app-owned Codex login required",
+    "models": []
+  }
+}

@@ -1,0 +1,65 @@
+name: assistant-honcho
+services:
+  api:
+    profiles: [configured]
+    image: assistant-honcho:5c7d24b
+    build: /opt/honcho/source
+    entrypoint: [sh, docker/entrypoint.sh]
+    env_file: /opt/honcho/runtime.env
+    ports: ['127.0.0.1:8000:8000']
+    networks: [default, assistant]
+    restart: unless-stopped
+    mem_limit: 2g
+    depends_on:
+      database: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, /app/.venv/bin/python, -c, "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    logging: &logs
+      driver: json-file
+      options: {max-size: 10m, max-file: '3'}
+  deriver:
+    profiles: [configured]
+    image: assistant-honcho:5c7d24b
+    entrypoint: [/app/.venv/bin/python, -m, src.deriver]
+    env_file: /opt/honcho/runtime.env
+    restart: unless-stopped
+    mem_limit: 2g
+    depends_on:
+      api: {condition: service_healthy}
+    logging: *logs
+  database:
+    image: pgvector/pgvector:pg17
+    env_file: /opt/honcho/database.env
+    volumes: [postgres:/var/lib/postgresql/data]
+    restart: unless-stopped
+    mem_limit: 1g
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U honcho -d honcho']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logs
+  redis:
+    image: redis:8.2
+    command: [redis-server, --appendonly, 'yes', --maxmemory, 128mb, --maxmemory-policy, allkeys-lru]
+    volumes: [redis:/data]
+    restart: unless-stopped
+    mem_limit: 256m
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    logging: *logs
+volumes:
+  postgres:
+  redis:
+networks:
+  assistant:
+    external: true
+    name: personal-assistant_default

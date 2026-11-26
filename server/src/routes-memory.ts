@@ -1,0 +1,23 @@
+import { Hono } from 'hono';
+import { db } from './db.js';
+import { requireUser,type AuthVars } from './lib/auth.js';
+import { memoryProjects,memoryNotes,saveProject,assignProject,saveMemoryNote,exportMemoryMarkdown,ownedProject } from './shared-memory.js';
+import { getBotMemoryBackends } from './memory-backend.js';
+import { honchoStatus } from './agent/honcho.js';
+export const memoryApi=new Hono<AuthVars>();
+memoryApi.use('/*',requireUser);
+memoryApi.onError((e,c)=>c.json({error:e.message},400));
+memoryApi.get('/',async c=>{
+  const user=c.get('user').id;
+  const rows=db.prepare('SELECT b.id,b.name,b.generation,p.project_id AS projectId FROM bots b LEFT JOIN memory_project_bots p ON p.bot_id=b.id WHERE b.user_id=?').all(user) as any[];
+  const bots=rows.map((b)=>({...b,...getBotMemoryBackends(b.id,b.generation)}));
+  return c.json({projects:memoryProjects(user),notes:memoryNotes(user),bots,honcho:await honchoStatus(user)});
+});
+memoryApi.post('/projects',async c=>c.json({id:saveProject(c.get('user').id,await c.req.json())}));
+memoryApi.patch('/projects/:id',async c=>c.json({id:saveProject(c.get('user').id,await c.req.json(),c.req.param('id'))}));
+memoryApi.delete('/projects/:id',c=>{ownedProject(c.get('user').id,c.req.param('id'));db.prepare('DELETE FROM memory_projects WHERE id=?').run(c.req.param('id'));return c.json({ok:true});});
+memoryApi.put('/bots/:id/project',async c=>{const {projectId}=await c.req.json();assignProject(c.get('user').id,c.req.param('id'),String(projectId || ''));return c.json({ok:true});});
+memoryApi.post('/notes',async c=>c.json({id:saveMemoryNote(c.get('user').id,await c.req.json())}));
+memoryApi.patch('/notes/:id',async c=>c.json({id:saveMemoryNote(c.get('user').id,await c.req.json(),c.req.param('id'))}));
+memoryApi.delete('/notes/:id',c=>{db.prepare('DELETE FROM shared_memory_notes WHERE id=? AND user_id=?').run(c.req.param('id'),c.get('user').id);return c.json({ok:true});});
+memoryApi.get('/export',c=>c.body(exportMemoryMarkdown(c.get('user').id),200,{'Content-Type':'text/markdown; charset=utf-8','Content-Disposition':'attachment; filename="assistant-memory.md"','Cache-Control':'private, no-store'}));
