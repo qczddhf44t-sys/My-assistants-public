@@ -58,6 +58,8 @@ export interface Bot {
   permissionMode: PermissionMode;
   /** "Only act when I say so" for this Bot (the global switch in Settings → Permissions covers every Bot). */
   actionGate?: boolean;
+  /** Whether this Bot is allowed to use Mac Control tools (default true for all Bots). */
+  macControl?: boolean;
   /** Provider actually used for new turns (after fallbacks / paid-provider toggle). */
   /** `inherited` is true when this chat has no model of its own and follows the global default. */
   resolvedLlm?: { provider: string; model: string | null; label: string; didFallback: boolean; inherited: boolean; accountLabel?: string; accountIdentity?: string | null; task?: string; auto?: boolean };
@@ -88,11 +90,18 @@ export type RowBody =
   | EventBody
   | NoticeBody;
 
+export interface MediaAttachment {
+  name: string;
+  url: string;
+  mime: string;
+}
+
 export interface MessageBody {
   type: 'message';
   role: 'user' | 'assistant';
   text: string;
   streaming?: boolean;
+  attachments?: MediaAttachment[];
   /** Set when a message came from another bot, a routine or a voice call rather than the user typing. */
   from?: { kind: 'bot' | 'routine' | 'voice'; id: string; name: string };
   citations?: { url: string; title?: string }[];
@@ -208,6 +217,10 @@ export interface Routine {
   enabled: boolean; nextRunAt: number | null; lastRunAt: number | null; description: string;
 }
 
+export interface RoutineWithEmailDelivery extends Routine {
+  emailDelivery: { attachment: string; status: 'approved' | 'needs_approval' } | null;
+}
+
 export interface Task { id: string; botId: string; title: string; state: 'working' | 'needs_input' | 'done'; note: string; updatedAt: number }
 
 export interface Memory { id: string; botId: string; text: string; createdAt: number; source?: 'chat' | 'learned' | 'saved'; backend?: MemoryBackend; honchoId?: string | null }
@@ -222,6 +235,10 @@ export interface ComputerState {
   error: string | null;
   /** One screen per bot on the shared computer. width/height are the screen's pixel size. */
   screens: { botId: string; screenId: string; width?: number; height?: number }[];
+  /** Whether the desktop accepts UTF-8 paste through the authenticated control session. */
+  nativeClipboard?: boolean;
+  /** Native size for providers where every display uses the same resolution. */
+  defaultScreenSize?: { width: number; height: number };
   /** How many bots can have their own screen at once. */
   maxScreens?: number;
 }

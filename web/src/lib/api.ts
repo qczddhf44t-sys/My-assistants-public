@@ -20,7 +20,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
   return res.json() as Promise<T>;
 }
 
-export interface AppsResponse { apps: Toolkit[]; connected: string[]; categories: string[]; total: number }
+export interface AppsResponse { configured?: boolean; source?: 'ui' | 'env' | null; apps: Toolkit[]; connected: string[]; connectedApps?: Toolkit[]; featuredApps?: Toolkit[]; categories: string[]; total: number }
 
 export interface RoomMember { id: string; name: string; label: string; avatarShape: string; avatarColor: string }
 export interface SavedSecret { name: string; label: string; createdAt: number; updatedAt: number }
@@ -62,11 +62,16 @@ export const api = {
   routines: (id: string) => req<{ routines: Routine[] }>('GET', `/bots/${id}/routines`),
   setRoutine: (rid: string, enabled: boolean) => req<{ routine: Routine }>('PATCH', `/routines/${rid}`, { enabled }),
 
+  pasteDesktop: (id: string, session: string, text: string, terminal: boolean) =>
+    req<{ ok: boolean }>('POST', `/bots/${encodeURIComponent(id)}/desktop/paste`, { session, text, terminal }),
   computer: () => req<{ computer: ComputerState }>('GET', '/computer'),
   ensureComputer: () => req<{ computer: ComputerState }>('POST', '/computer/ensure'),
 
   apps: (search = '', category = '') => req<AppsResponse>('GET', `/apps?search=${encodeURIComponent(search)}&category=${encodeURIComponent(category)}`),
-  connect: (slug: string, botId?: string, seq?: number) => req<{ redirectUrl: string }>('POST', `/apps/${slug}/connect`, { botId, seq }),
+  saveComposioKey: (apiKey: string) => req<{ ok: true; configured: boolean; source: 'ui' }>('PUT', '/apps/composio', { apiKey }),
+  deleteComposioKey: () => req<{ ok: true; configured: boolean; source: 'ui' | 'env' | null }>('DELETE', '/apps/composio'),
+  connect: (slug: string, botId?: string, seq?: number, authConfigId?: string) =>
+    req<{ redirectUrl: string }>('POST', `/apps/${encodeURIComponent(slug)}/connect`, { botId, seq, authConfigId }),
   disconnect: (slug: string) => req<{ ok: true }>('DELETE', `/apps/${slug}`),
 
   roomMembers: (id: string) => req<{ members: RoomMember[] }>('GET', `/rooms/${id}/members`),

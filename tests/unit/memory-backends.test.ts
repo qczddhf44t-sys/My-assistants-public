@@ -380,7 +380,7 @@ test('sidebar badges and frontend helpers reflect agent and conversation memory 
     conversationMemoryInherited: false,
   };
   assert.equal(sidebarMemoryBadge(convoOverrideBot)?.label, 'Convo: Honcho');
-  // The sidebar no longer shows the memory badge at all (Note: rows were too cramped).
+  // The sidebar no longer shows the memory badge at all.
   assert.ok(!sidebarBotBadges(convoOverrideBot).some((b) => b.kind === 'memory'));
   assert.deepEqual(getBotMemoryBackends('non-existent-bot'), {
     memoryBackend: 'obsidian',

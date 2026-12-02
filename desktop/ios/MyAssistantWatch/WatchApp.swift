@@ -132,7 +132,7 @@ private final class WatchModel: ObservableObject {
     @Published var sending = false
     @Published var drafts: [String: Draft] = [:]
     private let pairing = Pairing()
-    private let api = URL(string: "https://203-0-113-10.sslip.io/api/watch/v1/")!
+    private let api = URL(string: "https://YOUR_SERVER_HOST/api/watch/v1/")!
     private let client = URLSession(configuration: .ephemeral)
 
     func connect(_ linking: Bool) async {

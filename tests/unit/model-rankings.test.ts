@@ -51,7 +51,7 @@ function account(partial: {
   return {
     id: partial.id,
     provider: partial.provider,
-    kind: 'custom',
+    kind: partial.provider === 'chatgpt' ? 'chatgpt' : 'custom',
     label: partial.label || partial.provider,
     model: partial.models[0]?.id || '',
     connected: partial.connected !== false,
@@ -129,6 +129,38 @@ test('unranked catalog models, including future ones, sit at the bottom', () => 
   assert.ok(!ids.includes('text-embedding-3-small'));
   assert.ok(!ids.includes('allam-2-7b'));
   assert.equal(unranked.at(-1)?.model === 'brand-new-model' || ids.indexOf('brand-new-model') >= 0, true);
+});
+
+test('accounts sharing a model can be ranked and selected independently', () => {
+  const provider = 'chatgpt';
+  const model = 'gpt-6-luna';
+  const primary = account({ id: 'acct_primary', provider, label: 'ChatGPT Primary', models: [{ id: model }] });
+  const ada = account({ id: 'acct_ada', provider, label: 'ChatGPT go ada', models: [{ id: model }] });
+  const accounts = [primary, ada];
+  const user = 'shared-model-rankings';
+  const coding = () => rankingsPayload(user, accounts).tasks.find((task) => task.id === 'coding')!;
+
+  assert.deepEqual(coding().unranked.map((row) => row.accountLabel), [primary.label, ada.label]);
+  const rank = { provider, model, accountId: ada.id };
+  setTaskRanks(user, 'coding', [rank]);
+
+  assert.deepEqual(getTaskRanks(user, 'coding'), [rank]);
+  assert.equal(coding().ranks[0]?.rankAccountId, ada.id);
+  assert.deepEqual(coding().unranked.map((row) => row.accountId), [primary.id]);
+  assert.equal(resolveForTask(user, 'coding', { accounts })?.accountId, ada.id);
+  assert.equal(nextRankedModel(user, { family: provider, model, accountId: ada.id }, { accounts })?.accountId, primary.id);
+  const { tags } = rankingsPayload(user, accounts);
+  assert.equal(tagsForModel(tags, provider, model, ada.id)[0]?.task, 'coding');
+  assert.deepEqual(tagsForModel(tags, provider, model, primary.id), []);
+
+  const primaryRank = { provider, model, accountId: primary.id };
+  assert.deepEqual(setTaskRanks(user, 'coding', [primaryRank, rank]), [primaryRank, rank]);
+  assert.deepEqual(coding().ranks.map((row) => row.accountId), [primary.id, ada.id]);
+  assert.equal(coding().unranked.length, 0);
+
+  setTaskRanks(user, 'coding', [{ provider, model }]);
+  assert.equal(coding().unranked.length, 0);
+  assert.equal(nextRankedModel(user, { family: provider, model, accountId: primary.id }, { accounts })?.accountId, ada.id);
 });
 
 test('resolveForTask picks the top connected, entitled, not-at-limit model', () => {
@@ -209,6 +241,9 @@ test('fallback notice and error classification', () => {
   assert.equal(isFallbackableError(new ProviderError('usage_limit', 'Daily quota exhausted')).kind, 'limit');
   assert.equal(isFallbackableError(new ProviderError('model_unavailable', 'temporarily unavailable')).kind, 'unavailable');
   assert.equal(isFallbackableError(new ProviderError('login_required', 'Please sign in')).ok, false);
+  assert.deepEqual(isFallbackableError(new ProviderError('login_required', 'Please sign in'), true), { ok: true, kind: 'unavailable' });
+  assert.equal(isFallbackableError(new Error('401 Unauthorized: token_revoked'), true).ok, true);
+  assert.equal(isFallbackableError(new Error('401 Unauthorized: token_revoked')).ok, false);
   assert.equal(isUsageAtLimit({ remainingPercent: 0 }), true);
   assert.equal(isUsageAtLimit({ remainingPercent: 10 }), false);
   assert.equal(candidateLabel({ accountLabel: 'Groq', displayName: 'GPT-OSS 120B', model: 'openai/gpt-oss-120b' }), 'Groq · GPT-OSS 120B');

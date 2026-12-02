@@ -5,18 +5,19 @@ import { db, now } from '../db.js';
 import { env } from '../env.js';
 import { newId } from '../lib/ids.js';
 import { appendHistory, appendRow, emitBot, getBotRow, getRow, listRows, loadHistory, setLive, updateRow } from '../store.js';
-import type { MessageBody, ToolCallBody } from '../types.js';
-import { DEFAULT_THINKING_EFFORT, isThinkingEffort, THINKING_GUIDANCE } from '../thinking-effort.js';
+import type { MediaAttachment, MessageBody, ToolCallBody } from '../types.js';
+import { DEFAULT_THINKING_EFFORT, isThinkingEffort, THINKING_GUIDANCE, type ThinkingEffort } from '../thinking-effort.js';
 import { composioTools, toolkitInfo } from '../composio.js';
 import { systemPrompt } from './prompt.js';
 import { repairHistory } from './history.js';
 import { maybeCompact, noteUsage } from './memory.js';
 import { activityFor, functionSchemas, policyFor, runComposioTool, toolMap, type ToolCtx, type ToolResult } from './tools.js';
-import { CodexProvider, modelProvider, providerError, resolveModelProvider } from '../providers/model.js';
+import { CodexProvider, modelProvider, providerError, resolveModelProvider, type ResolvedModel } from '../providers/model.js';
 import { accountFamily, candidateLabel, fallbackNotice, isFallbackableError, isModelTaskId, nextRankedModel } from '../providers/model-rankings.js';
 import { accountRow, accountKeyProvider, accountClient } from '../providers/accounts.js';
 import { activeJob, addInstruction, checkpoint, createJob, jobById, recoverJobs, setJobState, type Checkpoint, type Job } from '../jobs.js';
 import { readArtifact } from '../artifacts.js';
+import { saveMediaAttachment } from '../media-artifacts.js';
 import { classifyTool, explicitlyRequested, gateOn, isConfirmation } from '../action-gate.js';
 import { isIncognito, logToolAction, markGenerationIncognito, modelPrivacy } from '../privacy-settings.js';
 import { filterModelInput } from '../redact.js';
@@ -171,10 +172,10 @@ async function runTurn(job: Job) {
   const trigger: Trigger = JSON.parse(job.trigger);
   const depth = trigger.type === 'bot' ? trigger.depth : 0;
   const scheduledEmail = trigger.type === 'routine' && !!trigger.scheduled && !!routineEmailAttachment(trigger.routineId, botId, trigger.prompt);
-  const ctx: ToolCtx = { botId, userId: job.user_id, depth, jobId: job.id, signal: ctrl.signal, scheduledEmail, enqueueBotMessage: (from, to, text, d) => {
+  const ctx: ToolCtx = { botId, userId: job.user_id, depth, jobId: job.id, signal: ctrl.signal, scheduledEmail, enqueueBotMessage: (from, to, text, d, attachments) => {
     const target = getBotRow(to);
     if (!target || target.user_id !== job.user_id) throw new Error('Bot is unavailable');
-    appendRow(to, 'message', { type: 'message', role: 'user', text, from: { kind: 'bot', id: from, name: bot.name } });
+    appendRow(to, 'message', { type: 'message', role: 'user', text, attachments, from: { kind: 'bot', id: from, name: bot.name } });
     enqueue(to, { type: 'bot', fromBotId: from, fromName: bot.name, text, depth: d }, job);
   } };
   db.prepare('UPDATE jobs SET attempts=attempts+1 WHERE id=?').run(job.id);
@@ -182,7 +183,8 @@ async function runTurn(job: Job) {
   setLive(botId, { isRunning: true, activity: { kind: 'thinking', since: now() }, awaiting: null, startedAt: now() });
   try {
     if (!cp.started) db.transaction(() => { const item = triggerItem(trigger,botId); if (item) appendHistory(botId, [item]); cp.started = true; checkpoint(job.id, cp); })();
-    const tools = [...functionSchemas(), ...(await composioTools(job.user_id)), ...(env.modelProvider === 'grok' ? [{ type: 'web_search' }, { type: 'x_search' }] : [])];
+    const tools = [...functionSchemas(botId), ...(await composioTools(job.user_id)), ...(env.modelProvider === 'grok' ? [{ type: 'web_search' }, { type: 'x_search' }] : [])];
+    const turnModel: TurnModelState = { notices: new Set(), failed: new Set() };
     while (true) {
       if (!safePoint(job.id, cp, ctx)) return;
       if (cp.batch) {
@@ -197,7 +199,7 @@ async function runTurn(job: Job) {
       const reportOnly = remainingSteps <= 1;
       let result: {output:any[]} | undefined;
       for (let attempt = 0; attempt < 3; attempt++) {
-        try { result = await callModel(ctx, reportOnly ? [] : tools, ctrl.signal, remainingSteps); break; }
+        try { result = await callModel(ctx, reportOnly ? [] : tools, ctrl.signal, remainingSteps, turnModel); break; }
         catch (e) {
           if (ctrl.signal.aborted || providerError(e).code !== 'unavailable' || attempt === 2) throw e;
           await new Promise(r => setTimeout(r, 250 * 2 ** attempt));
@@ -324,6 +326,7 @@ async function processBatch(job: Job, cp: Checkpoint, ctx: ToolCtx): Promise<boo
       db.prepare("UPDATE job_actions SET status='done',output=?,finished_at=? WHERE id=?").run(JSON.stringify(result), now(), actionId);
       updateRow(ctx.botId, c.rowSeq, { ...body, status: decision === 'block' ? 'denied' : 'done', summary: result.summary });
       appendHistory(ctx.botId, [{ type: 'function_call_output', call_id: c.call_id, output: result.output }]);
+      if (result.attachment) appendRow(ctx.botId, 'message', { type: 'message', role: 'assistant', text: '', attachments: [result.attachment] });
       batch.calls.shift(); if (result.endTurn) batch.endTurn = true;
       checkpoint(job.id, cp);
     })();
@@ -356,24 +359,40 @@ export function resolveApproval(userId: string, approvalId: string, decision: 'a
 }
 // ---------- model call with streaming into a message row ----------
 
-async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal, remainingSteps: number): Promise<{ output: any[] }> {
+interface TurnModelState {
+  resolved?: ResolvedModel;
+  effort?: ThinkingEffort;
+  notices: Set<string>;
+  failed: Set<string>;
+}
+
+const turnModelKey = (accountId?: string, model?: string | null) => `${accountId ?? ''}::${model ?? ''}`;
+
+async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal, remainingSteps: number, turnModel?: TurnModelState): Promise<{ output: any[] }> {
   const { botId, userId } = ctx;
   const bot = getBotRow(botId);
+  const emitNotice = (notice?: string | null) => {
+    if (!notice) return;
+    if (turnModel) {
+      if (turnModel.notices.has(notice)) return;
+      turnModel.notices.add(notice);
+    }
+    appendRow(botId, 'notice', { type: 'notice', text: notice, tone: 'warn' });
+  };
   // Runs inside the bot's serial queue, so compaction can't race a turn.
   const history = await maybeCompact(botId, loadHistory(botId)).catch(() => loadHistory(botId));
   // The model is only called when no approval is pending, so every orphaned call can be repaired.
-  let resolved = resolveModelProvider(userId, bot);
+  // Reuse the model that already took over earlier in this turn so multi-step tool loops do not retry a rate-limited primary model on every step.
+  let resolved = turnModel?.resolved ?? resolveModelProvider(userId, bot);
   // Privacy: per-provider memory/tool-result sharing and secret/PII redaction. The stored history is untouched.
   const policy = modelPrivacy(userId, resolved.source);
   let input = filterModelInput([{ role: 'system', content: await systemPrompt(userId, botId, { includeMemory: policy.includeMemory }) }, ...pruneImages(repairHistory(history))], policy);
 
   if (isIncognito(userId)) markGenerationIncognito(botId, bot.generation);
-  if (resolved.didFallback && resolved.fallbackMessage) {
-    appendRow(botId, 'notice', { type: 'notice', text: resolved.fallbackMessage, tone: 'warn' });
-  }
+  let pendingNotice: string | null = resolved.didFallback && resolved.fallbackMessage ? resolved.fallbackMessage : null;
 
   const savedEffort: unknown = bot.effort;
-  let effort = isThinkingEffort(savedEffort) ? savedEffort : DEFAULT_THINKING_EFFORT;
+  let effort = turnModel?.effort ?? (isThinkingEffort(savedEffort) ? savedEffort : DEFAULT_THINKING_EFFORT);
   const toolRounds = remainingSteps - 1;
   const wrapUp = remainingSteps <= 1
     ? 'Work limit reached. Write a progress update now using the evidence already gathered. Include verified results, completed actions, and the next step for any unfinished work. Do not invent missing information or claim that planned actions happened.'
@@ -395,7 +414,13 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal, remain
   let text = '';
   let lastFlush = 0;
   let final: any = null;
+  const attachments: MediaAttachment[] = [];
+  let droppedImage = false;
   const flush = (streaming: boolean) => {
+    if (pendingNotice) {
+      emitNotice(pendingNotice);
+      pendingNotice = null;
+    }
     const b: MessageBody = { type: 'message', role: 'assistant', text, streaming };
     if (msgSeq === null) msgSeq = appendRow(botId, 'message', b).seq;
     else updateRow(botId, msgSeq, b);
@@ -405,6 +430,12 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal, remain
   const consume = async (source: AsyncIterable<any>) => {
   for await (const ev of source) {
     switch (ev.type) {
+      case 'assistant.image':
+        try {
+          if (!Buffer.isBuffer(ev.bytes)) throw new Error('Image is missing');
+          attachments.push(saveMediaAttachment(botId, ev.filename, ev.bytes, true));
+        } catch { droppedImage = true; }
+        break;
       case 'planner.text':
         text = ev.text;
         if (msgSeq === null || Date.now() - lastFlush > 120) flush(true);
@@ -442,30 +473,36 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal, remain
   try {
     await consume(stream);
   } catch (error) {
-    const fallback = isFallbackableError(error);
+    pendingNotice = null;
+    turnModel?.failed.add(turnModelKey(resolved.accountId, resolved.model));
     const configured = db.prepare('SELECT account_id, model, effort FROM bot_model_fallbacks WHERE bot_id=? ORDER BY priority').all(botId) as { account_id: string; model: string; effort: unknown }[];
+    // Only the owner's configured backup accounts may take over after a sign-in failure.
+    const fallback = isFallbackableError(error, configured.length > 0);
     if (configured.length && fallback.ok && !text && msgSeq === null && !signal.aborted) {
       let failure = error;
       let recovered = false;
+      const initialLabel = [resolved.accountLabel || resolved.source, resolved.model].filter(Boolean).join(' · ');
+      const initialKind = fallback.kind;
       for (const next of configured) {
-        if (next.account_id === resolved.accountId && next.model === resolved.model) continue;
+        if ((next.account_id === resolved.accountId && next.model === resolved.model) || turnModel?.failed.has(turnModelKey(next.account_id, next.model))) continue;
         const row = accountRow(userId, next.account_id);
         assertProjectProvider(userId, botId, row.provider);
         if (row.state === 'disconnected') continue;
-        const previous = [resolved.accountLabel || resolved.source, resolved.model].filter(Boolean).join(' · ');
-        const notice = fallbackNotice(previous, candidateLabel({ accountLabel: row.label, displayName: next.model, model: next.model }), isFallbackableError(failure).kind);
-        appendRow(botId, 'notice', { type: 'notice', text: notice, tone: 'warn' });
+        const notice = fallbackNotice(initialLabel, candidateLabel({ accountLabel: row.label, displayName: next.model, model: next.model }), initialKind);
         const provider = row.kind === 'chatgpt' ? new CodexProvider(next.model, accountClient(row)) : accountKeyProvider(row, next.model);
         resolved = { provider, source: row.kind, model: next.model, accountId: row.id, accountLabel: row.label, didFallback: true };
         effort = isThinkingEffort(next.effort) ? next.effort : effort;
         const fallbackPolicy = modelPrivacy(userId, resolved.source);
         input = filterModelInput([{ role: 'system', content: await systemPrompt(userId, botId, { includeMemory: fallbackPolicy.includeMemory }) }, ...pruneImages(repairHistory(history))], fallbackPolicy);
+        pendingNotice = notice;
         try {
           await consume(startStream(signal));
           recovered = true;
           break;
         } catch (again) {
-          if (signal.aborted || text || msgSeq !== null || !isFallbackableError(again).ok) throw again;
+          pendingNotice = null;
+          turnModel?.failed.add(turnModelKey(next.account_id, next.model));
+          if (signal.aborted || text || msgSeq !== null || !isFallbackableError(again, true).ok) throw again;
           failure = again;
         }
       }
@@ -484,13 +521,14 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal, remain
           assertProjectProvider(userId, botId, row.provider);
           const provider = row.kind === 'chatgpt' ? new CodexProvider(next.model, accountClient(row)) : accountKeyProvider(row, next.model);
           const notice = fallbackNotice(currentLabel, candidateLabel(next), fallback.kind);
-          appendRow(botId, 'notice', { type: 'notice', text: notice, tone: 'warn' });
+          pendingNotice = notice;
           resolved = { provider, source: row.kind, model: next.model, didFallback: true, fallbackMessage: notice, accountId: next.accountId, accountLabel: next.accountLabel, accountIdentity: row.identity || null, task: resolved.task };
           const fallbackPolicy = modelPrivacy(userId, resolved.source);
           input = filterModelInput([{role:'system',content:await systemPrompt(userId,botId,{includeMemory:fallbackPolicy.includeMemory})},...pruneImages(repairHistory(history))],fallbackPolicy);
           stream = startStream(signal);
           await consume(stream);
         } catch (again) {
+          pendingNotice = null;
           if (!resolved.accountId && resolved.source !== 'chatgpt') throw again;
           // fall through to the previous ChatGPT fallback when no ranked model could run
           throw error;
@@ -498,7 +536,7 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal, remain
       } else if (!resolved.accountId && resolved.source !== 'chatgpt' && !resolved.didFallback) {
         assertProjectProvider(userId,botId,'chatgpt');
         const reason = error instanceof Error ? error.message : 'The selected AI provider failed.';
-        appendRow(botId, 'notice', { type: 'notice', text: `${reason} This reply uses ChatGPT instead.`, tone: 'warn' });
+        pendingNotice = `${reason} This reply uses ChatGPT instead.`;
         resolved = { provider: modelProvider(), source: 'chatgpt', model: null, didFallback: true, fallbackMessage: reason };
         const fallbackPolicy = modelPrivacy(userId,'chatgpt');
         input = filterModelInput([{role:'system',content:await systemPrompt(userId,botId,{includeMemory:fallbackPolicy.includeMemory})},...pruneImages(repairHistory(history))],fallbackPolicy);
@@ -510,7 +548,7 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal, remain
     } else if (!resolved.accountId && resolved.source !== 'chatgpt' && !text && !resolved.didFallback) {
       assertProjectProvider(userId,botId,'chatgpt');
       const reason = error instanceof Error ? error.message : 'The selected AI provider failed.';
-      appendRow(botId, 'notice', { type: 'notice', text: `${reason} This reply uses ChatGPT instead.`, tone: 'warn' });
+      pendingNotice = `${reason} This reply uses ChatGPT instead.`;
       resolved = { provider: modelProvider(), source: 'chatgpt', model: null, didFallback: true, fallbackMessage: reason };
       const fallbackPolicy = modelPrivacy(userId,'chatgpt');
       input = filterModelInput([{role:'system',content:await systemPrompt(userId,botId,{includeMemory:fallbackPolicy.includeMemory})},...pruneImages(repairHistory(history))],fallbackPolicy);
@@ -521,12 +559,26 @@ async function callModel(ctx: ToolCtx, tools: any[], signal: AbortSignal, remain
     }
   }
 
+  if (pendingNotice) {
+    emitNotice(pendingNotice);
+    pendingNotice = null;
+  }
   if (msgSeq !== null) flush(false);
   else if (final?.output && !text) {
     const reply = final.output.filter((i: any) => i.type === 'message').flatMap((i: any) => i.content ?? []).map((c: any) => c.text ?? '').join('');
     if (reply && ![...listRows(botId, { limit: 3 })].some(r => r.body.type === 'message' && r.body.role === 'assistant' && r.body.text === reply)) appendRow(botId, 'message', { type: 'message', role: 'assistant', text: reply, streaming: false });
   }
   if (!final) throw new Error('model stream ended without a response');
+  if (attachments.length) {
+    appendRow(botId, 'message', { type: 'message', role: 'assistant', text: '', attachments });
+    const reference = `Image attachments delivered: ${attachments.map(a => a.name).join(', ')}. Use open_reference_image to reuse them.`;
+    final.output.push({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: reference }] });
+  }
+  if (droppedImage) emitNotice('An image result could not be attached. Try generating it again.');
+  if (turnModel) {
+    turnModel.resolved = { ...resolved, didFallback: false, fallbackMessage: undefined };
+    turnModel.effort = effort;
+  }
   if (final.usage?.input_tokens) noteUsage(botId, final.usage.input_tokens, history.length);
   if (final.usage && ctx.jobId) db.prepare('INSERT INTO provider_usage(user_id,job_id,provider,input_tokens,output_tokens,created_at) VALUES (?,?,?,?,?,?)').run(userId, ctx.jobId, resolved.provider.name, final.usage.input_tokens ?? null, final.usage.output_tokens ?? null, now());
   if (effectiveMemoryBackend(botId, bot.generation) === 'honcho') {
@@ -586,10 +638,10 @@ function gateProposalCard(ctx: ToolCtx, tool: string, args: any, label: string, 
 /** Run one approved background proposal outside any job and report the outcome in the chat and to the Bot. */
 export async function runGateProposal(userId: string, botId: string, rowSeq: number, tool: string, args: any): Promise<void> {
   const bot = getBotRow(botId); if (!bot) return;
-  const ctx: ToolCtx = { botId, userId, depth: 0, enqueueBotMessage: (from, to, text, d) => {
+  const ctx: ToolCtx = { botId, userId, depth: 0, enqueueBotMessage: (from, to, text, d, attachments) => {
     const target = getBotRow(to);
     if (!target || target.user_id !== userId) throw new Error('Bot is unavailable');
-    appendRow(to, 'message', { type: 'message', role: 'user', text, from: { kind: 'bot', id: from, name: bot.name } });
+    appendRow(to, 'message', { type: 'message', role: 'user', text, attachments, from: { kind: 'bot', id: from, name: bot.name } });
     enqueue(to, { type: 'bot', fromBotId: from, fromName: bot.name, text, depth: d });
   } };
   let result: ToolResult;
@@ -599,6 +651,7 @@ export async function runGateProposal(userId: string, botId: string, rowSeq: num
     result = await withComputerContext(undefined, undefined, () => impl ? impl.impl(execArgs, ctx) : runComposioTool(ctx, tool, execArgs));
     result = redactSecretValues(userId, botId, result);
   } catch (e: any) { result = { output: `Tool error: ${String(e?.message ?? e).slice(0, 300)}`, summary: 'Action failed' }; }
+  if (result.attachment) appendRow(botId, 'message', { type: 'message', role: 'assistant', text: '', attachments: [result.attachment] });
   const summary = result.summary || 'Done';
   appendRow(botId, 'notice', { type: 'notice', tone: 'info', text: `Approved and ran: ${activityFor(tool).label.toLowerCase()} — ${summary}` });
   appendHistory(botId, [{ role: 'user', content: `[The user approved your blocked proposal "${tool}" and it ran. Result: ${typeof result.output === 'string' ? result.output.slice(0, 2000) : 'done'}]` }]);

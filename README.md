@@ -2,7 +2,29 @@
 
 A personal, self-hostable assistant built from [nickvasilescu/grokbot-clone](https://github.com/nickvasilescu/grokbot-clone). Independent of xAI, OpenAI and Cursor. MIT license; upstream copyright and third-party notices are retained.
 
-The application is deployed on Oracle ARM64 at `https://203-0-113-10.sslip.io`. A fresh ChatGPT login in Settings is still required before a real model-driven task can be claimed as working. See the [status](docs/STATUS.md) and [test evidence](docs/ACCEPTANCE.md) for the distinction between real and simulated tests.
+You can host it yourself, for example on an Oracle Cloud Always Free ARM64 VM at `https://YOUR_SERVER_HOST` (see [DEPLOY-ORACLE.md](DEPLOY-ORACLE.md)). Sign in to a model provider in Settings before real model-driven work.
+
+## Setup with your own values
+
+Nothing secret is stored in this repository. Replace every `YOUR_...` placeholder with your own value, in your private `.env` (never commit it) or in the script/config that mentions it:
+
+| Placeholder | What to put there |
+| --- | --- |
+| `YOUR_SERVER_HOST` | Your server's domain, e.g. `203-0-113-10.sslip.io` or your own domain |
+| `YOUR_SERVER_IP` / `YOUR_SSH_USER` | Your VM's public IP and SSH user (see `deploy/oracle-deploy.sh`) |
+| `/path/to/your_ssh_key` | Path to your SSH private key (keep it outside the repo) |
+| `/path/to/admin-credentials.txt` | Where the deploy script saves generated credentials (keep it outside the repo) |
+| `YOUR_TEAM_ID` | Your Apple developer team ID (iOS/watch app signing) |
+| `com.example.*` | Your own reverse-DNS bundle identifiers for the Mac/iPhone apps |
+| `YOUR_API_KEY_HERE` | API keys go in `.env` (see `.env.example`): `XAI_API_KEY`, `COMPOSIO_API_KEY`, `ORGO_API_KEY`, ... All are optional and off by default |
+
+Quick start on your own machine:
+
+```sh
+cp .env.example .env   # then fill in the values you need (SESSION_SECRET, OWNER_PASSWORD, ...)
+npm ci
+npm run local
+```
 
 ## Open locally
 
@@ -19,7 +41,7 @@ Open [localhost:8787](http://localhost:8787). Local sign-in accepts an email fie
 
 ## Mac and iPhone apps
 
-The live site is a PWA: on iPhone, open https://203-0-113-10.sslip.io in Safari, tap **Share**, then **Add to Home Screen**.
+The live site is a PWA: on iPhone, open https://YOUR_SERVER_HOST in Safari, tap **Share**, then **Add to Home Screen**.
 
 A native Mac app is in [desktop/macos](desktop/macos). Build and install it with `./desktop/macos/build.sh`, then open **My Assistants** from Applications, Spotlight, or the Dock.
 

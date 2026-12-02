@@ -1,6 +1,6 @@
 import { readWeb } from './read-web.js';
 
-export interface CalendarEvent { id: string; title: string; start: number; end: number; location?: string; allDay: boolean }
+export interface CalendarEvent { id: string; title: string; start: number; end: number; location?: string; allDay: boolean; account?: string }
 
 const unfold = (ics: string) => ics.replace(/\r?\n[ \t]/g, '');
 const unescapeText = (value: string) => value.replace(/\\n/gi, '\n').replace(/\\([,;\\])/g, '$1').trim();

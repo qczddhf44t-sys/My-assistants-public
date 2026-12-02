@@ -230,3 +230,100 @@
 /* knob contrasts with the "on" track (matters for black bots in dark mode) */
 .toggle.is-on .toggle__knob { background: var(--bot-on-action, #FFFFFF); }
 .cfg-perm-caution { margin-top: 8px; padding: 8px 10px; border-radius: 8px; font-size: 12.5px; line-height: 17px; color: var(--color-warn-text); background: var(--color-warn-bg); }
+
+.connector-account { border-bottom:1px solid var(--color-border-tertiary); padding-bottom:14px; }
+.connector-account__header,.connector-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.connector-account__header .cfg-row__text,.connector-account__header>strong { flex:1; min-width:0; overflow-wrap:anywhere; }
+.connector-account .connector-actions { margin-top:8px; }
+.connector-editor { display:flex; flex-direction:column; gap:12px; min-width:0; }
+.connector-editor>.link-btn { align-self:flex-start; }
+.connector-form p.cfg-field__hint { margin:0; }
+.search-budgets { border-bottom:1px solid var(--color-border-tertiary); padding-bottom:14px; }
+.search-budget { border:1px solid var(--color-border-tertiary); border-radius:8px; padding:12px; }
+.search-account-usage { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-top:8px; }
+.search-credit-meter { display:grid; gap:5px; }
+.search-credit-meter progress { width:100%; height:8px; accent-color:var(--bot-action); }
+.mail-server-fields { display:grid; grid-template-columns:minmax(0,2fr) minmax(70px,1fr) minmax(110px,1fr); gap:10px; }
+@media(max-width:700px) {
+  .mail-server-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .mail-server-fields>.cfg-field:first-child { grid-column:1/-1; }
+  .connector-editor .cfg-grid { grid-template-columns:1fr; }
+}
+
+/* ---------- Oracle server live RAM & SSD usage + history graph ---------- */
+.server-usage-card { display: flex; flex-direction: column; gap: 14px; padding: 14px; }
+.server-usage__header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.server-usage__title-wrap { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.server-usage__live-pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px;
+  border-radius: var(--radius-full); background: var(--color-success-bg); color: var(--color-success-text);
+  font-size: 11.5px; font-weight: 600; letter-spacing: 0.15px;
+}
+.server-usage__live-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--color-success);
+  box-shadow: 0 0 0 3px var(--color-success-bg); animation: breathe 1.8s ease-in-out infinite;
+}
+
+.server-usage__meters { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+@media (max-width: 620px) { .server-usage__meters { grid-template-columns: 1fr; } }
+
+.server-usage__meter {
+  display: flex; flex-direction: column; gap: 8px; padding: 12px 14px;
+  border-radius: 10px; background: var(--color-bg-pane); border: 0.5px solid var(--color-border-tertiary);
+}
+.server-usage__meter-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.server-usage__meter-label {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 13px; font-weight: 500; color: var(--color-text-primary);
+}
+.server-usage__meter-pct { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--color-text-primary); }
+.server-usage__meter-pct.is-warn { color: var(--color-warn-text); }
+.server-usage__meter-pct.is-danger { color: var(--color-danger-text); }
+
+.server-usage__dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.server-usage__dot.is-ram { background: #3B82F6; }
+.server-usage__dot.is-ssd { background: #10B981; }
+
+.server-usage__track {
+  height: 8px; width: 100%; border-radius: var(--radius-full);
+  background: var(--color-bg-tertiary); overflow: hidden;
+}
+.server-usage__fill {
+  display: block; height: 100%; border-radius: inherit;
+  transition: width 320ms var(--ease-out, ease-out), background-color 200ms;
+}
+.server-usage__fill.is-ram { background: #3B82F6; }
+.server-usage__fill.is-ssd { background: #10B981; }
+.server-usage__fill.is-warn { background: var(--color-warn); }
+.server-usage__fill.is-danger { background: var(--color-danger); }
+.server-usage__meter-sub { font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); font-variant-numeric: tabular-nums; }
+
+.server-usage__graph-section {
+  display: flex; flex-direction: column; gap: 10px; padding: 12px 14px;
+  border-radius: 10px; background: var(--color-bg-pane); border: 0.5px solid var(--color-border-tertiary);
+}
+.server-usage__graph-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.server-usage__legend { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.server-usage__graph-title { font-size: 13px; font-weight: 500; color: var(--color-text-primary); }
+.server-usage__legend-item { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--color-text-secondary); }
+
+.server-usage__readout {
+  display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+  font-size: 12px; line-height: 16px; color: var(--color-text-secondary); font-variant-numeric: tabular-nums;
+}
+.server-usage__readout-time { color: var(--color-text-tertiary); }
+.server-usage__readout-val { display: inline-flex; align-items: center; gap: 5px; }
+.server-usage__readout-val b { color: var(--color-text-primary); font-weight: 600; }
+
+.server-usage__chart-wrap { width: 100%; overflow: hidden; }
+.server-usage__svg { display: block; width: 100%; height: auto; max-height: 190px; cursor: crosshair; user-select: none; }
+.server-usage__grid-line { stroke: var(--color-border-tertiary); stroke-width: 0.75; stroke-dasharray: 3 3; }
+.server-usage__cursor-line { stroke: var(--color-text-tertiary); stroke-width: 1; stroke-dasharray: 2 2; opacity: 0.7; }
+.server-usage__axis-label { fill: var(--color-text-tertiary); font-size: 10.5px; font-family: var(--font-mono-stack, monospace); }
+
+.server-usage__footer {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding-top: 6px; border-top: 0.5px solid var(--color-border-tertiary);
+  font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); font-variant-numeric: tabular-nums;
+}
+.server-usage__footer b { color: var(--color-text-secondary); font-weight: 500; }

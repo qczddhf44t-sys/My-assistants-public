@@ -47,7 +47,7 @@ You can open this folder in Obsidian after unzipping it.
 
 function preferencesFrom(memories: { text: string }[]): string {
   const lines = memories
-    // English and French cues (The user often writes in French: “préfère”, “toujours”, “jamais”…).
+    // English and French cues (Users often write in French: “préfère”, “toujours”, “jamais”…).
     .filter((m) => /prefer|pr[ée]f[èée]r|likes? |\baime\b|always |never |toujours|jamais|please |s'il te pla[iî]t|tone|\bton\b|timezone|time zone|fuseau|language|langue|format|schedule|horaire|don't |do not |ne pas /i.test(m.text))
     .map((m) => `- ${m.text.trim()}`);
   return `# Preferences\n\nStanding preferences and instructions for this Bot.\n\n${lines.length ? lines.join('\n') : '_No standing preferences yet._'}\n`;

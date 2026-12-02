@@ -77,6 +77,95 @@ test('streamed replies persist finalized transcript rows',async()=>{
  const id=enqueue(b.id,{type:'user',text:'Say hello'})!;assert.equal((await finished(id)).state,'completed');
  const messages=listRows(b.id).filter(r=>r.body.type==='message'&&r.body.role==='assistant');assert.equal(messages.length,1);assert.equal((messages[0].body as any).text,'Hello there.');assert.equal((messages[0].body as any).streaming,false);
 });
+const testPortrait = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=', 'base64');
+
+test('new assistants preserve Codex-generated images as private downloadable chat attachments', async () => {
+  const b = await bot('Portrait creator');
+  const { CodexProvider } = await import('../../server/src/providers/model.js');
+  let notify: (method: string, value: any) => void = () => {};
+  const client = {
+    home: temp, start: async () => {}, listModels: async () => [],
+    on(listener: typeof notify) { notify = listener; return () => {}; },
+    async request(method: string) {
+      if (method === 'account/read') return { account: { type: 'chatgpt' } };
+      if (method === 'thread/start') return { thread: { id: 'media-thread' } };
+      if (method === 'turn/start') {
+        const threadId = 'media-thread';
+        notify('item/completed', { threadId, item: { type: 'imageGeneration', id: 'portrait', status: 'completed', result: testPortrait.toString('base64') } });
+        notify('item/completed', { threadId, item: { type: 'imageGeneration', id: 'failed-image', status: 'failed' } });
+        notify('item/completed', { threadId, item: { type: 'agentMessage', text: JSON.stringify({ text: '', calls: [] }) } });
+        notify('turn/completed', { threadId, turn: { status: 'completed' } });
+        return { turn: { id: 'media-turn' } };
+      }
+    },
+  };
+  const provider = new CodexProvider(null, client as any);
+  handler = async function* (req) { yield* provider.stream(req); };
+  const id = enqueue(b.id, { type: 'user', text: 'Generate my portrait' })!;
+  assert.equal((await finished(id)).state, 'completed');
+  const rows = listRows(b.id);
+  const media = rows.flatMap(row => row.body.type === 'message' ? row.body.attachments ?? [] : []);
+  assert.equal(media.length, 1);
+  assert.ok(rows.some(row => row.body.type === 'notice' && row.body.text.includes('could not be attached')));
+  const url = media[0].url.slice('/api'.length);
+  const image = await request(`${url}?inline=1`);
+  assert.equal(image.headers.get('content-type'), 'image/png');
+  assert.match(image.headers.get('content-disposition')!, /^inline/);
+  assert.deepEqual(Buffer.from(await image.arrayBuffer()), testPortrait);
+  assert.equal((await request(`${url}?inline=1`, 'GET', undefined, '')).status, 401);
+  const opened = await toolMap.get('open_reference_image')!.impl({ filename: media[0].name }, { botId: b.id, userId: user.id, depth: 0, enqueueBotMessage() {} });
+  assert.equal((opened.output as any[])[1].image_url, `data:image/png;base64,${testPortrait.toString('base64')}`);
+});
+
+test('avatar renders use a private agent key and return captioned MP4 with authenticated range playback', async () => {
+  const b = await bot('Pilot creator');
+  const { setSecret } = await import('../../server/src/secrets.js');
+  const { saveArtifact } = await import('../../server/src/artifacts.js');
+  const { functionSchemas } = await import('../../server/src/agent/tools.js');
+  assert.equal(functionSchemas(b.id).some(tool => tool.name === 'render_avatar_video'), false);
+  setSecret(user.id, b.id, 'HEYGEN_API_KEY', 'Render API', 'fake-heygen-test-key');
+  saveArtifact(b.id, 'approved-portrait.png', testPortrait);
+  assert.equal(functionSchemas(b.id).some(tool => tool.name === 'render_avatar_video'), true);
+  const original = globalThis.fetch;
+  const video = Buffer.from('00000018667479706d703432000000006d70343269736f6d', 'hex');
+  const ctx = { botId: b.id, userId: user.id, depth: 0, enqueueBotMessage() {} };
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    const headers = new Headers(init?.headers);
+    if (url.hostname === 'files.heygen.ai') {
+      assert.equal(headers.has('x-api-key'), false);
+      return new Response(new Uint8Array(video));
+    }
+    assert.equal(headers.get('x-api-key'), 'fake-heygen-test-key');
+    if (url.pathname === '/v3/assets') {
+      assert.ok((init?.body as FormData).get('file') instanceof Blob);
+      return Response.json({ data: { asset_id: 'photo-1' } });
+    }
+    if (url.pathname === '/v3/videos') {
+      const body = JSON.parse(String(init?.body));
+      assert.deepEqual(body.image, { type: 'asset_id', asset_id: 'photo-1' });
+      assert.equal(body.voice_settings.locale, 'fr-FR');
+      assert.equal(body.caption.style, 'default');
+      return Response.json({ data: { video_id: 'render-1' } });
+    }
+    assert.equal(url.pathname, '/v3/videos/render-1');
+    return Response.json({ data: { status: 'completed', captioned_video_url: 'https://files.heygen.ai/video/render-1.mp4' } });
+  };
+  try {
+    const submitted = await toolMap.get('render_avatar_video')!.impl({ filename: 'approved-portrait.png', script: 'Bonjour, je suis Sarra.', voice_id: 'fr-voice', locale: 'fr-FR' }, ctx);
+    assert.equal(JSON.parse(submitted.output as string).videoId, 'render-1');
+    const invalid = { ...ctx, botId: primary.id };
+    await assert.rejects(toolMap.get('collect_avatar_video')!.impl({ video_id: 'render-1' }, invalid), /does not belong/);
+    const result = await toolMap.get('collect_avatar_video')!.impl({ video_id: 'render-1' }, ctx);
+    assert.equal(result.attachment?.mime, 'video/mp4');
+    const url = `${result.attachment!.url}?inline=1`;
+    const reply = await app.request(url, { headers: { cookie, Range: 'bytes=0-7' } });
+    assert.equal(reply.status, 206);
+    assert.equal(reply.headers.get('content-range'), `bytes 0-7/${video.length}`);
+    assert.deepEqual(Buffer.from(await reply.arrayBuffer()), video.subarray(0, 8));
+  } finally { globalThis.fetch = original; }
+});
+
 test('steering an active job invalidates unexecuted actions without a new job',async()=>{
  const b=await bot('Steer');let release!:()=>void;const gate=new Promise<void>(r=>release=r);let started=false;let sawInstruction=false;
  handler=async function*(req){if(!started){started=true;await gate;yield output('',[call('save_file',{filename:'obsolete.txt',content:'old'})]);}else{sawInstruction=JSON.stringify(req.input).includes('Use the new title');yield output('Used the new title.');}};
@@ -145,6 +234,8 @@ test('scheduled email delivery is scoped to the approved routine and new drafts 
   const original = toolMap.get('send_email')!;
   const attachment = 'cv.pdf';
   const prompt = 'Send verified new drafts with cv.pdf on the scheduled run';
+  const schedule = '0 9 * * *';
+  const timezone = 'Europe/Paris';
   const routineId = 'rt_email_delivery_test';
   const sentIds: string[] = [];
   toolMap.set('send_email', { ...original, impl: async (args) => {
@@ -152,14 +243,25 @@ test('scheduled email delivery is scoped to the approved routine and new drafts 
     return { output: 'Mail transport simulated' };
   } });
   try {
+    const path = `/routines/${routineId}`;
+    const deliveryPath = `${path}/email-delivery`;
+    const getDelivery = async () => {
+      const { routines } = await (await request(`/bots/${b.id}/routines`)).json() as {
+        routines: { id: string; emailDelivery: unknown }[];
+      };
+      return routines.find(routine => routine.id === routineId)?.emailDelivery;
+    };
+    const review = { prompt, schedule, timezone };
     db.prepare(`INSERT INTO routines (id,bot_id,name,prompt,schedule,timezone,created_at)
-      VALUES (?,?,'Daily',?,'0 9 * * *','Europe/Paris',?)`).run(routineId,b.id,prompt,now());
-    const invalid = await request(`/routines/${routineId}/email-delivery`, 'PUT', { attachment });
+      VALUES (?,?,'Daily',?,?,?,?)`).run(routineId,b.id,prompt,schedule,timezone,now());
+    assert.equal(await getDelivery(), null);
+    const invalid = await request(deliveryPath, 'PUT', { attachment });
     assert.equal(invalid.status, 400);
     const { saveArtifact } = await import('../../server/src/artifacts.js');
     saveArtifact(b.id, attachment, '%PDF-1.7 fixture');
-    const saved = await request(`/routines/${routineId}/email-delivery`, 'PUT', { attachment });
+    const saved = await request(deliveryPath, 'PUT', { attachment, reviewed: review });
     assert.equal(saved.status, 200);
+    assert.deepEqual(await getDelivery(), { attachment, status: 'approved' });
     const makeJob = (id: string, scheduled: boolean, filename: string, draftFromThisJob = true) => {
       const job = createJob(b.id,user.id,{type:'routine',routineId,name:'Daily',prompt,scheduled});
       db.prepare(`INSERT INTO email_drafts(id,user_id,bot_id,recipient,subject,body,created_at,attachments_json)
@@ -180,9 +282,24 @@ test('scheduled email delivery is scoped to the approved routine and new drafts 
     ] as const) {
       assert.equal((await finished(makeJob(id,scheduled,filename,createdHere).id)).state,'completed');
     }
-    db.prepare("UPDATE routines SET schedule='0 10 * * *' WHERE id=?").run(routineId);
+    assert.equal((await request(path, 'PATCH', { schedule: '0 10 * * *' })).status, 200);
+    assert.deepEqual(await getDelivery(), { attachment, status: 'needs_approval' });
+    assert.equal((await request(deliveryPath, 'PUT', { attachment, reviewed: review })).status, 409);
     assert.equal((await finished(makeJob('draft_after_schedule_change',true,attachment).id)).state,'completed');
-    assert.deepEqual(sentIds,['draft_scheduled']);
+
+    assert.equal((await request(path, 'PATCH', { schedule })).status, 200);
+    assert.deepEqual(await getDelivery(), { attachment, status: 'needs_approval' });
+    assert.equal((await request(deliveryPath, 'PUT', { attachment, reviewed: review })).status, 200);
+    assert.deepEqual(await getDelivery(), { attachment, status: 'approved' });
+    assert.equal((await finished(makeJob('draft_reapproved',true,attachment).id)).state,'completed');
+
+    assert.equal((await request(path, 'PATCH', { prompt: 'Updated instructions' })).status, 200);
+    assert.deepEqual(await getDelivery(), { attachment, status: 'needs_approval' });
+    assert.equal((await request(deliveryPath, 'PUT', { attachment: null })).status, 200);
+    assert.equal(await getDelivery(), null);
+    db.prepare("UPDATE bots SET permission_mode='never_ask' WHERE id=?").run(b.id);
+    assert.equal((await finished(makeJob('draft_after_revocation',true,attachment).id)).state,'completed');
+    assert.deepEqual(sentIds,['draft_scheduled','draft_reapproved']);
   } finally {
     toolMap.set('send_email',original);
     unscheduleRoutine(routineId);
@@ -288,7 +405,7 @@ test('chat uploads extract PDF/text, reach the model, and download with mobile-s
  const download=await request(`/bots/${b.id}/artifacts/${file.name}`);assert.equal(download.status,200);assert.equal(download.headers.get('content-type'),'text/plain');assert.match(download.headers.get('content-disposition')!,/attachment/);assert.equal(download.headers.get('cache-control'),'private, no-store');assert.ok(Number(download.headers.get('content-length'))>0);
 });
 test('private calendar and email connectors stay disabled by default and encrypted at rest',async()=>{
- assert.deepEqual(await (await request('/connectors')).json(),{calendar:{configured:false,enabled:false},email:{configured:false,enabled:false,address:null},webSearch:{configured:false,enabled:false,provider:null,source:null},github:{configured:false,enabled:false,login:null},google:{connected:false,email:null,gmail:false,calendar:false}});
+ assert.deepEqual(await (await request('/connectors')).json(),{calendar:{configured:false,enabled:false,accounts:[]},email:{configured:false,enabled:false,address:null,accounts:[]},webSearch:{configured:false,enabled:false,provider:null,source:null,accounts:[],envProvider:null},github:{configured:false,enabled:false,login:null,accounts:[]},google:{connected:false,email:null,gmail:false,calendar:false}});
  const calendar='https://calendar.example.test/private-secret/basic.ics';const saved=await request('/connectors/calendar','PUT',{url:calendar,enabled:true});assert.equal(saved.status,200);
  const email={email:'owner@example.test',imapHost:'imap.example.test',imapPort:993,imapSecure:true,smtpHost:'smtp.example.test',smtpPort:465,smtpSecure:true,username:'owner@example.test',password:'app-password-secret',enabled:false};
  assert.equal((await request('/connectors/email','PUT',email)).status,200);
@@ -535,7 +652,7 @@ test('Google OAuth (PKCE + state) connects Gmail and Calendar, encrypts tokens, 
       }
       return new Response(JSON.stringify({ access_token: 'ya29.access-BBB', expires_in: 3600 }), { status: 200 });
     }
-    if (href.startsWith('https://openidconnect.googleapis.com/v1/userinfo')) return new Response(JSON.stringify({ email: 'user@example.com' }), { status: 200 });
+    if (href.startsWith('https://openidconnect.googleapis.com/v1/userinfo')) return new Response(JSON.stringify({ email: 'you@example.com' }), { status: 200 });
     if (href.includes('/gmail/v1/users/me/messages?')) return new Response(JSON.stringify({ messages: [{ id: 'm1' }] }), { status: 200 });
     if (href.includes('/gmail/v1/users/me/messages/m1')) return new Response(JSON.stringify({ id: 'm1', internalDate: '1700000000000', labelIds: ['INBOX', 'UNREAD'], snippet: 'Hi', payload: { headers: [{ name: 'Subject', value: 'Internship' }, { name: 'From', value: 'hr@example.com' }] } }), { status: 200 });
     if (href.endsWith('/gmail/v1/users/me/drafts')) return new Response(JSON.stringify({ id: 'gd-1' }), { status: 200 });
@@ -573,7 +690,7 @@ test('Google OAuth (PKCE + state) connects Gmail and Calendar, encrypts tokens, 
     assert.equal((await request(`/google/oauth/callback?state=${state}&code=auth-code-1`, 'GET', undefined, '')).status, 400, 'state is single-use');
     const status = await (await request('/google/status')).json() as any;
     assert.equal(status.connected, true);
-    assert.equal(status.email, 'user@example.com');
+    assert.equal(status.email, 'you@example.com');
     assert.equal(status.gmail, true);
     assert.equal(status.calendar, true);
     assert.doesNotMatch(JSON.stringify(status), /refresh-SECRET|ya29|GOCSPX/);
@@ -592,7 +709,7 @@ test('Google OAuth (PKCE + state) connects Gmail and Calendar, encrypts tokens, 
     const draftCall = calls.find((c) => c.url.endsWith('/drafts'))!;
     const raw = Buffer.from(JSON.parse(draftCall.body).message.raw, 'base64url').toString('utf8');
     assert.match(raw, /To: hr@example\.com/);
-    assert.match(raw, /From: alex@gmail\.com/);
+    assert.match(raw, /From: you@example\.com/);
     const sent = await sendEmailDraft(user.id, draft.id);
     assert.equal(sent.via, 'gmail');
     assert.equal(JSON.parse(calls.find((c) => c.url.endsWith('/drafts/send'))!.body).id, 'gd-1');
@@ -884,4 +1001,88 @@ test('per-Bot permission modes: API, policy and real approval flow for always_as
  const careful=enqueue(b.id,{type:'user',text:'save a file'})!;assert.equal((await finished(careful)).state,'waiting_approval');assert.equal(fs.existsSync(path.join(temp,'files',b.id,'careful.txt')),false);
  const a2=db.prepare("SELECT * FROM approvals WHERE bot_id=? AND status='pending'").get(b.id) as any;assert.equal(a2.tool,'save_file');resolveApproval(user.id,a2.id,'allow');assert.equal((await finished(careful)).state,'completed');assert.equal(fs.existsSync(path.join(temp,'files',b.id,'careful.txt')),true);
  toolMap.set('shell',original);set('ask_risky');
+});
+
+test('multi-step tool turn sticks to the fallback model and emits only one Switched-to notice', async () => {
+  const originalFetch = globalThis.fetch;
+  let primaryCalls = 0;
+  let backupCalls = 0;
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    const href = String(url);
+    const auth = String((init?.headers as Record<string, string>)?.authorization ?? (init?.headers as Record<string, string>)?.Authorization ?? '');
+    if (href.endsWith('/models')) {
+      return new Response(JSON.stringify({ data: [{ id: 'test-model' }] }), { status: 200 });
+    }
+    if (href.endsWith('/chat/completions')) {
+      if (auth === 'Bearer key-primary-limit-12345') {
+        primaryCalls++;
+        return new Response(JSON.stringify({ error: { message: 'Rate limit reached for requests' } }), { status: 429 });
+      }
+      if (auth === 'Bearer key-backup-ok-12345') {
+        backupCalls++;
+        const sse = (obj: unknown) => `data: ${JSON.stringify(obj)}\n\n`;
+        if (backupCalls <= 2) {
+          return new Response(
+            sse({ choices: [{ delta: { tool_calls: [{ index: 0, id: `call_${backupCalls}`, function: { name: 'list_files', arguments: '{}' } }] } }] }) + 'data: [DONE]\n\n',
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+          );
+        }
+        return new Response(
+          sse({ choices: [{ delta: { content: 'Completed across three steps on backup.' } }] }) + 'data: [DONE]\n\n',
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        );
+      }
+    }
+    return new Response('not mocked', { status: 404 });
+  }) as typeof fetch;
+
+  const accounts = await import('../../server/src/providers/accounts.js');
+  const primaryAcc = await accounts.createAccount(user.id, { provider: 'custom', label: 'Primary Custom', apiKey: 'key-primary-limit-12345', baseUrl: 'https://1.1.1.1/v1' });
+  const backupAcc = await accounts.createAccount(user.id, { provider: 'custom', label: 'Backup Custom', apiKey: 'key-backup-ok-12345', baseUrl: 'https://1.1.1.1/v1' });
+  const b = await bot('Sticky Fallback Bot');
+  db.prepare('UPDATE bots SET llm_provider=?, llm_model=?, llm_account_id=? WHERE id=?').run('custom', 'test-model', primaryAcc.id, b.id);
+  db.prepare('INSERT INTO bot_model_fallbacks(bot_id, priority, account_id, model) VALUES (?, 1, ?, ?)').run(b.id, backupAcc.id, 'test-model');
+
+  try {
+    setTestModel(undefined);
+    primaryCalls = 0;
+    backupCalls = 0;
+    const jobId = enqueue(b.id, { type: 'user', text: 'Check files twice then answer' })!;
+    const done = await finished(jobId);
+    assert.equal(done.state, 'completed');
+    assert.equal(primaryCalls, 1, 'rate-limited primary model should only be tried once on step 1');
+    assert.equal(backupCalls, 3, 'backup model should handle step 1 recovery plus steps 2 and 3 directly');
+    const switchNotices = listRows(b.id).filter((r) => r.body.type === 'notice' && String((r.body as any).text).startsWith('Switched to'));
+    assert.equal(switchNotices.length, 1, 'only one Switched-to notice should be posted for the turn');
+  } finally {
+    globalThis.fetch = originalFetch;
+    setTestModel({ name: 'simulated-test-provider', stream(req: any) { return handler(req); } });
+  }
+});
+
+test('per-Bot Mac Control access defaults to allowed on new Bots and can be toggled off and on', async () => {
+  const { functionSchemas } = await import('../../server/src/agent/tools.js');
+  const created = await bot('Mac Control Bot');
+  assert.equal(created.macControl, true, 'newly created Bot should allow Mac Control by default');
+  assert.ok(functionSchemas(created.id).some((t) => t.name === 'mac_background_launch'));
+  assert.notEqual(policyFor(user.id, 'mac_status', {}, created.id).decision, 'block');
+
+  const offRes = await request(`/bots/${created.id}`, 'PATCH', { macControl: false });
+  assert.equal(offRes.status, 200);
+  const offBot = (await offRes.json() as any).bot;
+  assert.equal(offBot.macControl, false);
+  assert.equal(functionSchemas(created.id).some((t) => t.name.startsWith('mac_')), false);
+  assert.equal(policyFor(user.id, 'mac_status', {}, created.id).decision, 'block');
+  assert.equal(policyFor(user.id, 'mac_background_launch', {}, created.id).decision, 'block');
+  await assert.rejects(
+    () => toolMap.get('mac_status')!.impl({}, { userId: user.id, botId: created.id, depth: 0, enqueueBotMessage: () => {} }),
+    /Mac Control is disabled for this Bot/,
+  );
+
+  const onRes = await request(`/bots/${created.id}`, 'PATCH', { macControl: true });
+  assert.equal(onRes.status, 200);
+  const onBot = (await onRes.json() as any).bot;
+  assert.equal(onBot.macControl, true);
+  assert.ok(functionSchemas(created.id).some((t) => t.name === 'mac_background_launch'));
+  assert.equal(policyFor(user.id, 'mac_status', {}, created.id).decision, 'allow');
 });

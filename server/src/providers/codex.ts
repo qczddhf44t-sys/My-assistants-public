@@ -23,9 +23,11 @@ export class CodexClient {
       const flags = ['shell_tool', 'apps', 'multi_agent', 'hooks', 'remote_plugin', 'shell_snapshot', 'view_image'];
       // No shell, plugins, connectors or inherited credentials on the model process.
       const args = flags.flatMap(k => ['-c', `features.${k}=false`]);
+      // The bundled Codex launcher uses env to find Node, including under launchd's minimal PATH.
+      const binPath = [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter);
       const child = this.child = spawn(env.codexBin, [...args, '-c', 'web_search="disabled"', '-c', 'cli_auth_credentials_store="file"', 'app-server'], {
         cwd, stdio: ['pipe', 'pipe', 'pipe'],
-        env: { PATH: process.env.PATH, HOME: this.home, CODEX_HOME: this.home, TMPDIR: process.env.TMPDIR, RUST_LOG: 'error' },
+        env: { PATH: binPath, HOME: this.home, CODEX_HOME: this.home, TMPDIR: process.env.TMPDIR, RUST_LOG: 'error' },
       });
       const fail = () => {
         if (this.child !== child) return;
@@ -62,12 +64,27 @@ export class CodexClient {
   on(fn: (method: string, params: any) => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn); }; }
   listModels(refresh = false) {
     if (!refresh && this.modelCatalog && Date.now() < this.modelCatalog.expiresAt) return this.modelCatalog.request;
-    const request = this.request('model/list', {}, 5000).then((result) => result.data ?? []).catch((error) => {
+    const request = this.fetchModels().catch((error) => {
       if (this.modelCatalog?.request === request) this.modelCatalog = undefined;
       throw error;
     });
     this.modelCatalog = { expiresAt: Date.now() + 5 * 60_000, request };
     return request;
+  }
+  private async fetchModels() {
+    const models = [];
+    const seen = new Set<string>();
+    let cursor: string | undefined;
+    const deadline = Date.now() + 10_000;
+    do {
+      const result = await this.request('model/list', { cursor }, Math.max(1, deadline - Date.now()));
+      if (!Array.isArray(result?.data)) throw new Error('Codex did not return a model list.');
+      models.push(...result.data);
+      cursor = result.nextCursor || undefined;
+      if (cursor && (seen.has(cursor) || Date.now() >= deadline)) throw new Error('Codex could not finish listing models.');
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return models;
   }
   async status() {
     await this.start();

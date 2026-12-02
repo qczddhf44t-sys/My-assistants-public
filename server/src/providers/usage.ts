@@ -5,12 +5,26 @@
 import { db, now } from '../db.js';
 
 export interface UsageWindow { label: string; usedPercent: number; resetsAt: number | null; windowMins: number | null }
+export interface UsageResetCredit {
+  id: string;
+  title: string | null;
+  description?: string | null;
+  status: string;
+  grantedAt: number | null;
+  expiresAt: number | null;
+}
+export interface UsageResetCredits {
+  availableCount: number;
+  credits: UsageResetCredit[];
+}
 export interface AccountUsage {
   /** 0-100, or null when the provider doesn't tell us. */
   remainingPercent: number | null;
   estimated: boolean;
   source: 'codex' | 'google' | 'local' | 'provider' | 'balance' | 'none';
   windows: UsageWindow[];
+  /** Codex / ChatGPT rate-limit reset credits ("usage refreshes") available on this account. */
+  resetCredits?: UsageResetCredits | null;
   /** Requests this app sent today (provider's day), when we count them. */
   requestsToday?: number;
   note?: string;
@@ -28,6 +42,7 @@ const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFi
 
 export function windowLabel(mins: number | null, fallback: string): string {
   if (!mins) return fallback;
+  if (mins === 43200) return 'Monthly';
   if (mins === 10080) return 'Weekly';
   if (mins === 1440) return 'Daily';
   if (mins % 60 === 0) return `${mins / 60}-hour`;
@@ -51,6 +66,27 @@ function codexWindow(raw: any, fallback: string): UsageWindow | null {
   return { label: windowLabel(mins, fallback), usedPercent: clampPct(used), resetsAt: resets, windowMins: mins };
 }
 
+function codexResetCredits(raw: any): UsageResetCredits | null {
+  const block = raw?.rateLimitResetCredits ?? raw?.rate_limit_reset_credits;
+  if (!block || typeof block !== 'object') return null;
+  const rawList: any[] = Array.isArray(block.credits) ? block.credits : [];
+  const credits: UsageResetCredit[] = rawList
+    .filter((c) => c && typeof c === 'object')
+    .map((c) => ({
+      id: String(c.id ?? '').trim(),
+      title: typeof c.title === 'string' && c.title.trim() ? c.title.trim() : null,
+      ...(typeof c.description === 'string' && c.description.trim() ? { description: c.description.trim() } : {}),
+      status: typeof c.status === 'string' && c.status.trim() ? c.status.trim() : 'available',
+      grantedAt: resetMs(c.grantedAt ?? c.granted_at),
+      expiresAt: resetMs(c.expiresAt ?? c.expires_at),
+    }))
+    .filter((c) => c.status === 'available' || c.status === 'redeeming')
+    .sort((a, b) => (a.expiresAt ?? Number.MAX_SAFE_INTEGER) - (b.expiresAt ?? Number.MAX_SAFE_INTEGER));
+  const rawCount = num(block.availableCount ?? block.available_count);
+  const availableCount = Math.max(0, Math.round(rawCount ?? credits.length));
+  return { availableCount, credits };
+}
+
 /** Normalise a Codex rate-limit snapshot (`{ rateLimits: { primary, secondary } }`, or the snapshot itself). */
 export function codexUsage(raw: unknown): AccountUsage | null {
   const snap: any = (raw as any)?.rateLimits ?? (raw as any)?.rate_limits ?? raw;
@@ -58,7 +94,15 @@ export function codexUsage(raw: unknown): AccountUsage | null {
   const windows = [codexWindow(snap.primary, '5-hour'), codexWindow(snap.secondary, 'Weekly')].filter((w): w is UsageWindow => !!w);
   if (!windows.length) return null;
   const worst = Math.max(...windows.map((w) => w.usedPercent));
-  return { remainingPercent: clampPct(100 - worst), estimated: false, source: 'codex', windows, at: now() };
+  const resetCredits = codexResetCredits(raw) ?? codexResetCredits(snap);
+  return {
+    remainingPercent: clampPct(100 - worst),
+    estimated: false,
+    source: 'codex',
+    windows,
+    ...(resetCredits ? { resetCredits } : {}),
+    at: now(),
+  };
 }
 
 /** Normalise Code Assist `retrieveUserQuota` buckets for one model (falls back to the tightest bucket). */
@@ -97,7 +141,10 @@ export function watchCodexRateLimits(key: string, client: { on(fn: (method: stri
   client.on((method, params) => {
     if (method !== 'account/rateLimits/updated') return;
     const usage = codexUsage(params);
-    if (usage) pushed.set(key, usage);
+    if (!usage) return;
+    const prev = pushed.get(key);
+    if (prev?.resetCredits && !usage.resetCredits) usage.resetCredits = prev.resetCredits;
+    pushed.set(key, usage);
   });
 }
 export const pushedCodexUsage = (key: string) => pushed.get(key);

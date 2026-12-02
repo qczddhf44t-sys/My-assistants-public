@@ -1,3 +1,4 @@
+import { AVATAR_FILLS } from '@shared/avatar-colors';
 import type { AvatarColor } from '@shared/types';
 
 /**
@@ -8,18 +9,18 @@ export interface BotPalette { fill: string; bubble: string; action: string; hove
 
 export const BOT_COLORS: Record<AvatarColor, BotPalette> = {
   // Black follows the theme (ink on light, light ink on dark), so it uses tokens instead of hex.
-  black: { fill: '#000000', bubble: 'var(--color-bubble-user)', action: 'var(--color-primary)', hover: 'var(--color-bg-primary-hover)' },
-  brown: { fill: '#A06B39', bubble: '#86592E', action: '#9D6937', hover: '#86592E' },
-  red: { fill: '#FB2B3E', bubble: '#C82532', action: '#E72E3B', hover: '#C82532' },
-  orange: { fill: '#FD690F', bubble: '#D2550A', action: '#EE620D', hover: '#D2550A' },
-  yellow: { fill: '#F59312', bubble: '#C2730B', action: '#DA830E', hover: '#C2730B' },
-  green: { fill: '#14C16F', bubble: '#0D9655', action: '#10AB61', hover: '#0D9655' },
-  cyan: { fill: '#13B7A2', bubble: '#0D9381', action: '#10A693', hover: '#0D9381' },
-  blue: { fill: '#1E86FC', bubble: '#126FD4', action: '#1680F3', hover: '#126FD4' },
-  violet: { fill: '#8F59F9', bubble: '#7442D1', action: '#8351E4', hover: '#7442D1' },
-  magenta: { fill: '#F93498', bubble: '#C82779', action: '#E52F8B', hover: '#C82779' },
-  gray: { fill: '#959595', bubble: '#6E6E6E', action: '#7A7A7A', hover: '#6E6E6E' },
-  white: { fill: '#F7F4EE', bubble: '#5F5A52', action: '#6B655C', hover: '#5F5A52' },
+  black: { fill: AVATAR_FILLS.black, bubble: 'var(--color-bubble-user)', action: 'var(--color-primary)', hover: 'var(--color-bg-primary-hover)' },
+  brown: { fill: AVATAR_FILLS.brown, bubble: '#86592E', action: '#9D6937', hover: '#86592E' },
+  red: { fill: AVATAR_FILLS.red, bubble: '#C82532', action: '#E72E3B', hover: '#C82532' },
+  orange: { fill: AVATAR_FILLS.orange, bubble: '#D2550A', action: '#EE620D', hover: '#D2550A' },
+  yellow: { fill: AVATAR_FILLS.yellow, bubble: '#C2730B', action: '#DA830E', hover: '#C2730B' },
+  green: { fill: AVATAR_FILLS.green, bubble: '#0D9655', action: '#10AB61', hover: '#0D9655' },
+  cyan: { fill: AVATAR_FILLS.cyan, bubble: '#0D9381', action: '#10A693', hover: '#0D9381' },
+  blue: { fill: AVATAR_FILLS.blue, bubble: '#126FD4', action: '#1680F3', hover: '#126FD4' },
+  violet: { fill: AVATAR_FILLS.violet, bubble: '#7442D1', action: '#8351E4', hover: '#7442D1' },
+  magenta: { fill: AVATAR_FILLS.magenta, bubble: '#C82779', action: '#E52F8B', hover: '#C82779' },
+  gray: { fill: AVATAR_FILLS.gray, bubble: '#6E6E6E', action: '#7A7A7A', hover: '#6E6E6E' },
+  white: { fill: AVATAR_FILLS.white, bubble: '#5F5A52', action: '#6B655C', hover: '#5F5A52' },
 };
 
 /** Swatch order in the Create New Bot picker. */

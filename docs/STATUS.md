@@ -4,7 +4,7 @@ Updated November 12, 2026 after building and checking on the Oracle ARM64 VM. Th
 
 ## Ready and verified
 
-- App online: `https://203-0-113-10.sslip.io`; `/api/health` answers over HTTPS.
+- App online: `https://YOUR_SERVER_HOST`; `/api/health` answers over HTTPS.
 - Owner login with a password, secrets kept out of the repo, Caddy HTTPS, automatic restart and persistent volumes.
 - Chat and SQLite history shared across devices, private memory per bot and explicit project memory. The **What I know about you** screen lets you view, search, add, edit and forget facts; asking "forget…" in the chat uses the same memory and refuses ambiguous deletions.
 - Persistent tasks with a queue, eight states, instructions added mid-task, pause, resume, cancel, timeouts, recovery after restart and an action log.
@@ -27,7 +27,7 @@ Updated November 12, 2026 after building and checking on the Oracle ARM64 VM. Th
 
 ## Owner to-do
 
-1. Open the app and log in with the private password kept in `~/.assistant-credentials/admin-credentials.txt`.
+1. Open the app and log in with the private password kept in `~/clone-handoff/admin-credentials.txt`.
 2. Go to **My tasks → Settings → Connect ChatGPT** and finish the official sign-in. Until then, AI tasks wait with an explanation; no fake answer is produced.
 3. Run a real research task and check the model/quota your account actually offers.
 4. Open the address in Safari on the iPhone, then **Share → Add to Home Screen**. Open the app from its icon and choose **Settings → General → Turn on notifications**, then **Test** (iOS 16.4 minimum).
@@ -43,7 +43,7 @@ Updated November 12, 2026 after building and checking on the Oracle ARM64 VM. Th
 
 ## Opening the app
 
-- Mac: open **My Assistants** from Applications, or `https://203-0-113-10.sslip.io` in the browser.
+- Mac: open **My Assistants** from Applications, or `https://YOUR_SERVER_HOST` in the browser.
 - iPhone: open the **My Assistants** app, or the same address in Safari, log in, then add it to the Home Screen.
 - Tap **Talk** for a live conversation, or the microphone in the composer to dictate. The first time, allow the microphone and speech recognition. The speaker under a reply reads it aloud.
 - To attach a file, tap **+ → Add a photo or file**. Received and output files stay downloadable in **My tasks → Results**.

@@ -25,8 +25,14 @@ async function desktopCall<T = any>(screen: string | undefined, action: string, 
 export async function macCompanionCall<T = any>(
   action: string,
   args: unknown = {},
-  ctx?: { userId?: string; jobId?: string; signal?: AbortSignal },
+  ctx?: { userId?: string; botId?: string; jobId?: string; signal?: AbortSignal },
 ): Promise<T> {
+  if (ctx?.botId) {
+    const { getBotRow } = await import('../store.js');
+    if (getBotRow(ctx.botId)?.mac_control === 0) {
+      throw new Error('Mac Control is disabled for this Bot in Settings → Mac Control.');
+    }
+  }
   const { requestMacAction } = await import('../mac-relay.js');
   const store = actionContext.getStore();
   const result = (await requestMacAction(action, args, {
@@ -38,6 +44,7 @@ export async function macCompanionCall<T = any>(
   return result;
 }
 const localComputer = (id:string): OrgoComputer => ({id,status:'running',name:'Self-hosted Linux desktop'});
+export const SELF_HOSTED_SCREEN_SIZE = { width: 1280, height: 800 };
 const local: ComputerProvider = {
   workspaces: async () => [{id:'self-hosted'}],
   createComputer: async (id) => { await desktopCall('default','health'); return localComputer(id); },
@@ -46,7 +53,7 @@ const local: ComputerProvider = {
   vncPassword: async () => ({password:'',desktop_api_token:''}),
   listScreens: async () => [],
   createScreen: async () => { throw new Error('Use screenFor for a dedicated bot display'); },
-  getScreen: async (_id, screen) => { await desktopCall(screen,'ensure'); return {id:screen,display:':99',width:1280,height:800,default:false}; },
+  getScreen: async (_id, screen) => { await desktopCall(screen,'ensure'); return {id:screen,display:':99',...SELF_HOSTED_SCREEN_SIZE,default:false}; },
   deleteScreen: async (_id,screen) => { await desktopCall(screen,'reset'); },
   screenshot: (_id,s) => desktopCall(s,'screenshot'),
   click: (_id,s,args) => desktopCall(s,'click',args),

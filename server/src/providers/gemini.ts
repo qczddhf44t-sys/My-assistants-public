@@ -13,7 +13,8 @@ const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v2/userinfo';
 
-// Installed-application OAuth client used by @google/gemini-cli for Google account sign-in.
+// Installed-application OAuth client for Google account sign-in. Set GEMINI_OAUTH_CLIENT_ID / GEMINI_OAUTH_CLIENT_SECRET
+// in your .env (YOUR_GOOGLE_OAUTH_CLIENT_ID_HERE / YOUR_GOOGLE_OAUTH_CLIENT_SECRET_HERE); none are bundled in this repository.
 const GEMINI_OAUTH_CLIENT_ID = process.env.GEMINI_OAUTH_CLIENT_ID || '';
 const GEMINI_OAUTH_CLIENT_SECRET = process.env.GEMINI_OAUTH_CLIENT_SECRET || '';
 const GEMINI_OAUTH_REDIRECT_URI = 'https://codeassist.google.com/authcode';
@@ -211,10 +212,21 @@ function wrap(error: unknown): never {
 }
 
 export async function listGeminiModels(apiKey: string, signal?: AbortSignal): Promise<LlmModelOption[]> {
-  const res = await fetch(`${GEMINI_API}/models`, { headers: headers(apiKey), signal });
-  const body = await readJson(res);
-  if (!res.ok) throw errorFromHttp(res, body, 'Could not list Gemini models.');
-  const rows = Array.isArray(body.models) ? body.models : [];
+  const rows = [];
+  const tokens = new Set<string>();
+  const url = new URL(`${GEMINI_API}/models`);
+  signal ??= AbortSignal.timeout(10_000);
+  while (true) {
+    const res = await fetch(url.href, { headers: headers(apiKey), signal });
+    const body = await readJson(res);
+    if (!res.ok) throw errorFromHttp(res, body, 'Could not list Gemini models.');
+    if (Array.isArray(body.models)) rows.push(...body.models);
+    const token = body.nextPageToken;
+    if (typeof token !== 'string' || !token) break;
+    if (tokens.has(token)) throw new Error('Gemini could not finish listing models.');
+    tokens.add(token);
+    url.searchParams.set('pageToken', token);
+  }
   return rows
     .filter((row: any) => Array.isArray(row.supportedGenerationMethods) ? row.supportedGenerationMethods.includes('generateContent') : true)
     .map((row: any) => {

@@ -1,20 +1,10 @@
 import { db } from './db.js';
 import type { Job } from './jobs.js';
 
-db.exec(`
-CREATE TABLE IF NOT EXISTS routine_email_delivery (
- routine_id TEXT PRIMARY KEY REFERENCES routines(id) ON DELETE CASCADE,
- attachment TEXT NOT NULL,
- prompt TEXT NOT NULL,
- schedule TEXT NOT NULL,
- timezone TEXT NOT NULL
-)
-`);
-
 export function routineEmailAttachment(routineId: string, botId: string, prompt: string): string | undefined {
   const approval = db.prepare(`
     SELECT d.attachment FROM routine_email_delivery d JOIN routines r ON r.id=d.routine_id
-    WHERE r.id=? AND r.bot_id=? AND r.enabled=1 AND r.prompt=d.prompt AND d.prompt=?
+    WHERE r.id=? AND r.bot_id=? AND r.enabled=1 AND d.status='approved' AND r.prompt=d.prompt AND d.prompt=?
       AND r.schedule=d.schedule AND r.timezone=d.timezone
   `).get(routineId, botId, prompt) as { attachment: string } | undefined;
   return approval?.attachment;

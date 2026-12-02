@@ -2,11 +2,11 @@
 set -Eeuo pipefail
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-TARGET=${ORACLE_TARGET:-ubuntu@203.0.113.10}
-SSH_KEY=${ORACLE_SSH_KEY:-$HOME/.ssh/oracle_assistant_rsa}
-CREDENTIALS=${ORACLE_CREDENTIALS_FILE:-$HOME/.assistant-credentials/admin-credentials.txt}
+TARGET=${ORACLE_TARGET:-YOUR_SSH_USER@YOUR_SERVER_IP}
+SSH_KEY=${ORACLE_SSH_KEY:-/path/to/your_ssh_key}
+CREDENTIALS=${ORACLE_CREDENTIALS_FILE:-/path/to/admin-credentials.txt}
 REMOTE_DIR=/opt/clone-app
-PUBLIC_URL=https://203-0-113-10.sslip.io
+PUBLIC_URL=https://YOUR_SERVER_HOST
 RELEASE=${APP_RELEASE:-manual}
 [[ $RELEASE =~ ^[a-zA-Z0-9._-]+$ ]] || exit 2
 

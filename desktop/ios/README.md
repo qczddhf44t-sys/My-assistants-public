@@ -1,7 +1,7 @@
 # My Assistants for iPhone
 
 A native iOS app that opens the live assistant at
-https://203-0-113-10.sslip.io in a full-screen window (WKWebView).
+https://YOUR_SERVER_HOST in a full-screen window (WKWebView).
 
 ## Launch
 

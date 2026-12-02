@@ -260,6 +260,7 @@ export function deleteAccountData(userId: string): void {
     db.prepare('DELETE FROM local_calendar_events WHERE user_id=?').run(userId);
     db.prepare('DELETE FROM tool_audit WHERE user_id=?').run(userId);
     db.prepare('DELETE FROM private_connectors WHERE user_id=?').run(userId);
+    db.prepare('DELETE FROM web_search_budgets WHERE user_id=?').run(userId);
     db.prepare('DELETE FROM llm_connectors WHERE user_id=?').run(userId);
     for (const table of ['google_oauth', 'google_oauth_states','shared_memory_notes','memory_projects','shared_memories','ai_account_defaults','ai_accounts']) {
       if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) db.prepare(`DELETE FROM ${table} WHERE user_id=?`).run(userId);

@@ -19,6 +19,7 @@ final class CompanionService: NSObject, WKScriptMessageHandler {
     private let listenerQueue = DispatchQueue(label: "assistant.companion.listener")
     private let workerQueue = DispatchQueue(label: "assistant.companion.worker", attributes: .concurrent)
     private let relayQueue = DispatchQueue(label: "assistant.companion.relay")
+    private let cuaDriver = CuaDriver()
 
     private var listener: NWListener?
     private let supportDir: URL
@@ -218,9 +219,12 @@ final class CompanionService: NSObject, WKScriptMessageHandler {
             }
             if type == "sync" || type == "registered" {
                 stateLock.lock()
-                if let en = json["enabled"] as? Bool { enabled = en }
+                if let en = json["enabled"] as? Bool {
+                    if !en { cuaDriver.stop() }
+                    enabled = en
+                }
                 if let perms = json["permissions"] as? [String: Any] {
-                    permissions = CompanionService.normalizePermissions(perms, base: permissions)
+                    updatePermissionsLocked(perms)
                 }
                 if let rootsRaw = json["roots"] as? [String] {
                     approvedRoots = rootsRaw.compactMap { CompanionService.canonicalizeDirectory($0) }
@@ -583,7 +587,7 @@ final class CompanionService: NSObject, WKScriptMessageHandler {
                 }
             }
             if let perms = message["permissions"] as? [String: Any] {
-                permissions = CompanionService.normalizePermissions(perms, base: permissions)
+                updatePermissionsLocked(perms)
             }
             if let rootsRaw = message["roots"] as? [String] {
                 approvedRoots = rootsRaw.compactMap { CompanionService.canonicalizeDirectory($0) }
@@ -671,6 +675,7 @@ final class CompanionService: NSObject, WKScriptMessageHandler {
 
     @discardableResult
     private func terminateAllActiveTasks(reason: String) -> Int {
+        cuaDriver.stop()
         stateLock.lock()
         let tasks = Array(activeShellTasks.values)
         activeShellTasks.removeAll()
@@ -687,6 +692,7 @@ final class CompanionService: NSObject, WKScriptMessageHandler {
     }
 
     private func cancelShellTask(id: String, reason: String) {
+        cuaDriver.stop(requestId: id)
         stateLock.lock()
         let task = activeShellTasks.removeValue(forKey: id)
         stateLock.unlock()
@@ -890,6 +896,183 @@ final class CompanionService: NSObject, WKScriptMessageHandler {
 
     // MARK: - Action Execution & Security Boundaries
 
+    private func updatePermissionsLocked(_ input: [String: Any]) {
+        let next = Self.normalizePermissions(input, base: permissions)
+        if ["apps", "screenshot", "input", "mouse", "keyboard"].contains(where: { permissions[$0] == true && next[$0] != true }) {
+            cuaDriver.stop()
+        }
+        permissions = next
+    }
+
+    private func resolveApprovedAppBundle(_ input: [String: Any]) -> (app: String, bundleId: String, error: (Int, [String: Any])?) {
+        guard let raw = input["app"] as? String else {
+            return ("", "", (400, ["error": "A Mac app name or bundle ID is required."]))
+        }
+        let app = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !app.isEmpty, app.utf8.count <= 240, !app.hasPrefix("-"),
+              app.rangeOfCharacter(from: .controlCharacters) == nil, !app.contains("/"), !app.contains("\\") else {
+            return (app, "", (400, ["error": "Provide an installed Mac app name or bundle ID."]))
+        }
+        let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) ??
+            NSWorkspace.shared.fullPath(forApplication: app).map { URL(fileURLWithPath: $0) }
+        guard let bundleURL = url?.resolvingSymlinksInPath().standardizedFileURL,
+              bundleURL.pathExtension.lowercased() == "app",
+              bundleURL.path.hasPrefix("/Applications/") || bundleURL.path.hasPrefix("/System/Applications/"),
+              let bundleId = Bundle(url: bundleURL)?.bundleIdentifier else {
+            return (app, "", (404, ["error": "No matching installed app in Applications or System Applications."]))
+        }
+        return (app, bundleId, nil)
+    }
+
+    private func runningApplications(matching app: String, bundleId: String? = nil) -> [NSRunningApplication] {
+        let target = app.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedBundleId = bundleId ?? (
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: target) ??
+            NSWorkspace.shared.fullPath(forApplication: target).map { URL(fileURLWithPath: $0) }
+        ).flatMap { Bundle(url: $0)?.bundleIdentifier }
+        return NSWorkspace.shared.runningApplications.filter { proc in
+            guard !proc.isTerminated else { return false }
+            if let resolvedBundleId, proc.bundleIdentifier == resolvedBundleId { return true }
+            if let id = proc.bundleIdentifier, id.caseInsensitiveCompare(target) == .orderedSame { return true }
+            if let name = proc.localizedName, name.caseInsensitiveCompare(target) == .orderedSame { return true }
+            if let exe = proc.executableURL?.lastPathComponent, exe.caseInsensitiveCompare(target) == .orderedSame { return true }
+            return false
+        }
+    }
+
+    private func handleCuaAction(_ action: String, _ input: [String: Any], requestId: String) -> (Int, [String: Any]) {
+        var arguments: [String: Any]
+        let tool: String
+        var required = ["screenshot"]
+        if action == "/computer/background/quit" {
+            let resolved = resolveApprovedAppBundle(input)
+            if let error = resolved.error { return error }
+            let protected: Set<String> = [
+                Bundle.main.bundleIdentifier ?? "com.example.myassistant.macos",
+                "com.example.myassistant.macos",
+                "com.trycua.CuaDriver",
+                "com.apple.finder",
+                "com.apple.dock",
+                "com.apple.WindowServer",
+                "com.apple.loginwindow",
+                "com.apple.systemuiserver",
+            ]
+            if protected.contains(resolved.bundleId) {
+                return (403, ["error": "This Mac app cannot be quit from background control."])
+            }
+            let denied: (Int, [String: Any])? = stateLock.withLock {
+                guard enabled else { return (423, ["error": "Mac companion is disabled."]) }
+                if let missing = ["screenshot", "apps"].first(where: { permissions[$0] != true }) {
+                    return (403, ["error": "Mac access permission is disabled: \(missing)."])
+                }
+                return nil
+            }
+            if let denied { return denied }
+            notifyActivity("Closing a background Mac app")
+            let running = runningApplications(matching: resolved.app, bundleId: resolved.bundleId)
+            for proc in running {
+                _ = proc.terminate()
+            }
+            for _ in 0..<25 {
+                if runningApplications(matching: resolved.app, bundleId: resolved.bundleId).isEmpty { break }
+                Thread.sleep(forTimeInterval: 0.1)
+            }
+            let remaining = runningApplications(matching: resolved.app, bundleId: resolved.bundleId)
+                .map { Int($0.processIdentifier) }
+                .filter { $0 > 0 }
+            let payload: [String: Any] = [
+                "app": resolved.app,
+                "bundle_id": resolved.bundleId,
+                "app_running": !remaining.isEmpty,
+                "terminated": remaining.isEmpty,
+                "pids": remaining,
+            ]
+            let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+            return (200, ["text": String(decoding: data, as: UTF8.self)])
+        } else if action == "/computer/background/launch" {
+            let resolved = resolveApprovedAppBundle(input)
+            if let error = resolved.error { return error }
+            arguments = ["bundle_id": resolved.bundleId]
+            required.append("apps")
+            tool = "launch_app"
+        } else if action == "/computer/background/windows" {
+            guard let app = input["app"] as? String, !app.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  app.utf8.count <= 240 else { return (400, ["error": "A Mac app name or bundle ID is required."]) }
+            arguments = ["app": app]
+            tool = "list_windows"
+        } else {
+            guard let pid = input["pid"] as? Int, (1...Int(Int32.max)).contains(pid),
+                  let windowId = input["window_id"] as? Int, (1...Int(UInt32.max)).contains(windowId) else {
+                return (400, ["error": "An exact Mac process and window ID are required."])
+            }
+            if action == "/computer/background/state" {
+                arguments = ["pid": pid, "window_id": windowId, "max_elements": 180, "max_dimension": 1400]
+                tool = "get_window_state"
+            } else {
+                arguments = ["target": ["kind": "window", "pid": pid, "window_id": windowId], "delivery_mode": "background"]
+                if let element = input["element_token"] as? String,
+                   element.range(of: #"^s[0-9a-f]{8}:[0-9]{1,8}$"#, options: .regularExpression) != nil {
+                    arguments["element_token"] = element
+                } else if let x = input["x"] as? Int, let y = input["y"] as? Int,
+                          (0...20_000).contains(x), (0...20_000).contains(y) {
+                    arguments["x"] = x
+                    arguments["y"] = y
+                    required.append("mouse")
+                } else {
+                    return (400, ["error": "Use an element token or screenshot coordinates from a fresh window snapshot."])
+                }
+                required.append("input")
+                if action == "/computer/background/click" {
+                    required.append("mouse")
+                    tool = "click"
+                } else {
+                    guard let value = input["text"] as? String, !value.isEmpty, value.utf8.count <= 4000 else {
+                        return (400, ["error": "Text is missing or exceeds 4000 bytes."])
+                    }
+                    arguments["text"] = value
+                    required.append("keyboard")
+                    tool = "type_text"
+                }
+            }
+        }
+
+        do {
+            let connection = try stateLock.withLock {
+                guard enabled else { throw CuaDriver.Failure(status: 423, message: "Mac companion is disabled.") }
+                if let denied = required.first(where: { permissions[$0] != true }) {
+                    throw CuaDriver.Failure(status: 403, message: "Mac access permission is disabled: \(denied).")
+                }
+                return try cuaDriver.begin(requestId)
+            }
+            defer { cuaDriver.finish(requestId) }
+            do {
+                notifyActivity("Using a background Mac window")
+                var reply = try connection.call(tool, arguments: arguments, showCursor: required.contains("input"))
+                if action == "/computer/background/windows",
+                   let app = input["app"] as? String,
+                   let text = reply["text"] as? String,
+                   var obj = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] {
+                    let windowPids = (obj["windows"] as? [[String: Any]] ?? []).compactMap { $0["pid"] as? Int }
+                    let procPids = runningApplications(matching: app).map { Int($0.processIdentifier) }
+                    let pids = Array(Set(windowPids + procPids)).filter { $0 > 0 }.sorted()
+                    obj["app_running"] = !pids.isEmpty
+                    obj["running_pids"] = pids
+                    if let data = try? JSONSerialization.data(withJSONObject: obj) {
+                        reply["text"] = String(decoding: data, as: UTF8.self)
+                    }
+                }
+                return (200, reply)
+            } catch {
+                if (error as? CuaDriver.Failure)?.status != 422 { cuaDriver.stop(requestId: requestId) }
+                throw error
+            }
+        } catch let error as CuaDriver.Failure {
+            return (error.status, ["error": error.message])
+        } catch {
+            return (502, ["error": "Cua Driver connection failed. Check the window and driver permissions before retrying."])
+        }
+    }
+
     private func handleAction(path: String, input: [String: Any], requestId: String) -> (Int, [String: Any]) {
         if path == "/status" {
             return stateLock.withLock {
@@ -901,6 +1084,7 @@ final class CompanionService: NSObject, WKScriptMessageHandler {
                     "permissions": permissions,
                     "roots": approvedRoots.map(\.path),
                     "tcc": currentTccStatus(),
+                    "cuaDriverInstalled": cuaDriver.installed,
                 ])
             }
         }
@@ -926,7 +1110,7 @@ final class CompanionService: NSObject, WKScriptMessageHandler {
                 enabled = value
             }
             if let values = input["permissions"] as? [String: Any] {
-                permissions = CompanionService.normalizePermissions(values, base: permissions)
+                updatePermissionsLocked(values)
             }
             if let rootsRaw = input["roots"] as? [String] {
                 approvedRoots = rootsRaw.compactMap { CompanionService.canonicalizeDirectory($0) }
@@ -956,6 +1140,9 @@ final class CompanionService: NSObject, WKScriptMessageHandler {
 
         // Enforce per-capability gates
         switch path {
+        case "/computer/background/launch", "/computer/background/quit", "/computer/background/windows", "/computer/background/state", "/computer/background/click", "/computer/background/type":
+            return handleCuaAction(path, input, requestId: requestId)
+
         case "/files.read/list":
             guard currentPerms["fileRead"] == true else { return (403, ["error": "Permission is disabled: fileRead"]) }
             notifyActivity("Listing approved folder")

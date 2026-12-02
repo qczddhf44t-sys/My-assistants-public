@@ -2,14 +2,14 @@
 
 [Home](../README.md) · [Costs and eligibility](COSTS.md) · [Operations](OPERATIONS.md)
 
-The supplied Oracle ARM64 VM at `203.0.113.10` was deployed and verified on 12 November 2026. Caddy serves `https://203-0-113-10.sslip.io`, the health endpoint responds, and the app/desktop data use persistent Docker volumes. Account billing eligibility and future reclaim behavior can only be checked in the owner’s Oracle console.
+The supplied Oracle ARM64 VM at `YOUR_SERVER_IP` was deployed and verified on 12 November 2026. Caddy serves `https://YOUR_SERVER_HOST`, the health endpoint responds, and the app/desktop data use persistent Docker volumes. Account billing eligibility and future reclaim behavior can only be checked in the owner’s Oracle console.
 
 Use the current [Oracle Always Free documentation](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm) and the console's eligibility labels. The present A1 allowance is smaller than older guides that advertised 4 cores / 24 GB. Check the aggregate allowance and existing boot/storage allocations before creation. A1 capacity can be unavailable in the home region. Do not upgrade to paid resources or use trial-only resources as a substitute without an exact approved quote.
 
 1. In the owner's Oracle account, verify the home region and remaining Always Free quota. Select an eligible A1 Ubuntu Arm64 VM, conservatively one 2-OCPU / 12-GB instance if the account's console confirms that allowance. Check boot-volume size, existing disks and network charges in the actual summary.
 2. Configure SSH key access. Restrict SSH ingress to the owner's IP or use a private access path. Copy this source directory **without** `.env`, databases, caches or another application's login files.
 3. From the Mac run `./deploy/oracle-deploy.sh`. The idempotent installer transfers the source, creates a mode-0600 `.env` on first deployment, keeps credentials out of output, validates the firewall order, builds and starts the stack.
-4. This deployment uses `203-0-113-10.sslip.io`. sslip.io resolves the embedded IP and Caddy obtains a normal certificate automatically.
+4. This deployment uses `YOUR_SERVER_HOST`. sslip.io resolves the embedded IP and Caddy obtains a normal certificate automatically.
 5. Set matching TCP 80/443 ingress rules in the OCI subnet Security List. The host firewall alone cannot bypass OCI's network firewall. Keep SSH restricted. The application and desktop ports are internal to Compose; never publish 8787, 5900, 6080, 8090 or the Codex process.
 6. For later manual updates, from the project root run:
 

@@ -1,11 +1,10 @@
 import { assistantRequest } from './AssistantWorkspace';
-import type { AiAccount } from './config/AccountConnections';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Bot } from '@shared/types';
 import { api } from '../lib/api';
-import { configApi, type LlmStatus } from '../lib/configApi';
+import { configApi, type AiAccount, type LlmStatus } from '../lib/configApi';
 import {
-  chatModelLine, compactModelLabel, needsReconnect, pickerProviders, pickerSelection, reconnectNote, usageFor, usageTone, usageTooltip,
+  chatModelLine, compactModelLabel, needsReconnect, pickerProviders, pickerSelection, reconnectNote, usageFor, usageRefreshTooltip, usageTone, usageTooltip,
   type AccountUsageLike, type PickerProvider, type UsageReportLike,
 } from '../lib/chatModels';
 import { formatTag, MODEL_TASKS, tagsForAccount, tagsForModel, taskLabel, type ModelTag, type RankingsPayload } from '../lib/modelRankings';
@@ -30,8 +29,9 @@ export function UsageRing({ usage }: { usage: AccountUsageLike | null | undefine
   const tone = usage ? usageTone(pct) : 'unknown';
   const r = 13; const c = 2 * Math.PI * r;
   const label = !usage ? 'Usage loading' : pct == null ? 'Remaining usage unknown' : `${pct}% usage left${usage.estimated ? ' (estimated)' : ''}`;
+  const tip = usageTooltip(usage);
   return (
-    <span className={`usage-ring is-${tone}`} title={usageTooltip(usage)} aria-label={label} role="img">
+    <span className={`usage-ring is-${tone} has-usage-tip`} title={tip} data-tooltip={tip} aria-label={label} role="img">
       <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true">
         <circle className="usage-ring__track" cx="16" cy="16" r={r} />
         {pct != null && <circle className="usage-ring__fill" cx="16" cy="16" r={r} strokeDasharray={`${(pct / 100) * c} ${c}`} transform="rotate(-90 16 16)" />}
@@ -55,11 +55,16 @@ export function ChatModelPicker({ bot, onNote, compact = false }: { bot: Bot; on
   const [busy, setBusy] = useState(false);
   const [accounts, setAccounts] = useState<AiAccount[] | null>(null);
   const [usage, setUsage] = useState<UsageReportLike | null>(null);
+  const [refreshingUsage, setRefreshingUsage] = useState(false);
+  const [confirmResetKey, setConfirmResetKey] = useState<string | null>(null);
   const [rankings, setRankings] = useState<RankingsPayload | null>(null);
   const list = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setConfirmResetKey(null);
+      return;
+    }
     let alive = true;
     assistantRequest('/ai-accounts').then((s) => { if (alive) setAccounts(s.accounts); }).catch(() => { if (alive) setAccounts([]); });
     configApi.llmStatus().then((s) => { if (alive) setStatus(s); }).catch(() => {});
@@ -67,6 +72,44 @@ export function ChatModelPicker({ bot, onNote, compact = false }: { bot: Bot; on
     configApi.modelRankings().then((r) => { if (alive) setRankings(r); }).catch(() => {});
     return () => { alive = false; };
   }, [open]);
+
+  const refreshUsage = async (targetAccountId?: string) => {
+    if (refreshingUsage) return;
+    setRefreshingUsage(true);
+    try {
+      const result = await configApi.refreshAiAccounts(targetAccountId);
+      setUsage(result.usage);
+      setAccounts(result.accounts);
+      if (result.failedAccounts.length) {
+        onNote(`Could not refresh models for ${result.failedAccounts.join(', ')}. Try again in a moment.`);
+      } else if (targetAccountId && result.usage.accounts?.[targetAccountId]) {
+        const acctUsage = result.usage.accounts[targetAccountId];
+        const rc = acctUsage.resetCredits;
+        const rcNote = rc ? ` · ${rc.availableCount} usage refresh${rc.availableCount === 1 ? '' : 'es'} available` : '';
+        onNote(`Models and usage refreshed${acctUsage.remainingPercent != null ? `: ${acctUsage.remainingPercent}% left` : ''}${rcNote}`);
+      }
+      configApi.modelRankings().then(setRankings).catch(() => {});
+    } catch (e) {
+      onNote((e as Error).message);
+    } finally {
+      setRefreshingUsage(false);
+    }
+  };
+
+  const consumeUsageRefresh = async (p: PickerProvider) => {
+    if (refreshingUsage) return;
+    setRefreshingUsage(true);
+    setConfirmResetKey(null);
+    try {
+      const res = await assistantRequest('/llm/usage/reset', 'POST', { accountId: p.accountId || undefined });
+      if (res?.usage) setUsage(res.usage);
+      if (res?.message) onNote(res.message);
+    } catch (e) {
+      onNote((e as Error).message);
+    } finally {
+      setRefreshingUsage(false);
+    }
+  };
 
   // Move focus into the list whenever it opens or changes level (keyboard and screen-reader friendly).
   useEffect(() => {
@@ -166,7 +209,19 @@ export function ChatModelPicker({ bot, onNote, compact = false }: { bot: Bot; on
               </>
             ) : !active ? (
               <>
-                <div className="menu__header">Model for this chat{accounts && status ? '' : ' (loading…)'}</div>
+                <div className="menu__header model-picker__header">
+                  <span>Model for this chat{accounts && status ? '' : ' (loading…)'}</span>
+                  <button
+                    type="button"
+                    className="model-picker__refresh-all"
+                    disabled={refreshingUsage}
+                    title="Check all connected accounts for new models and update their usage"
+                    aria-label="Refresh models and usage for all accounts"
+                    onClick={(e) => { e.stopPropagation(); void refreshUsage(); }}
+                  >
+                    {refreshingUsage ? '↻ Refreshing…' : '↻ Refresh models & usage'}
+                  </button>
+                </div>
                 <button type="button" role="menuitem" aria-haspopup="menu" data-provider="auto" aria-current={bot.llmTask ? true : undefined}
                   className={`model-picker__row${bot.llmTask ? ' is-selected' : ''}`} onClick={() => setLevel('auto')}>
                   <span className="model-picker__check" aria-hidden="true">{bot.llmTask ? '✓' : ''}</span>
@@ -180,16 +235,34 @@ export function ChatModelPicker({ bot, onNote, compact = false }: { bot: Bot; on
                   const isSel = selected?.key === p.key;
                   const u = usage ? usageFor(p, usage) : undefined;
                   const broken = needsReconnect(p, u);
+                  const refreshCount = u?.resetCredits?.availableCount;
+                  const tip = broken ? reconnectNote(p, u) : usageRefreshTooltip(u);
                   return (
                     <button key={p.key} type="button" role="menuitem" aria-haspopup="menu" data-provider={p.key} aria-current={isSel || undefined}
+                      title={tip}
                       className={`model-picker__row${isSel ? ' is-selected' : ''}${broken ? ' is-broken' : ''}`} onClick={() => setLevel(p.key)}>
                       <span className="model-picker__check" aria-hidden="true">{isSel ? '✓' : ''}</span>
                       <span className="model-picker__main">
                         <span className="model-picker__name">{p.name} <span className="model-picker__dot">·</span> {p.account}{p.paid ? <span className="model-picker__tag is-paid">paid</span> : null}</span>
                         <span className="model-picker__sub">{broken ? `Disconnected · ${subtitle(p)}` : subtitle(p)}</span>
-                        <BestForTags tags={tagsForAccount(rankings, p.family || p.provider, p.models)} />
+                        <BestForTags tags={tagsForAccount(rankings, p.family || p.provider, p.models, p.accountId)} />
                       </span>
-                      {broken ? <ReconnectPill note={reconnectNote(p, u)} /> : <UsageRing usage={u} />}
+                      {broken ? <ReconnectPill note={reconnectNote(p, u)} /> : (
+                        <span className="model-picker__usage-group">
+                          <span
+                            role="button"
+                            tabIndex={-1}
+                            className={`model-picker__refresh-pill has-usage-tip${refreshCount ? ' has-credits' : ''}`}
+                            title={usageRefreshTooltip(u)}
+                            data-tooltip={usageRefreshTooltip(u)}
+                            aria-label={`Refresh models and usage for ${p.name} ${p.account}${refreshCount != null ? ` (${refreshCount} usage refreshes available)` : ''}`}
+                            onClick={(e) => { e.stopPropagation(); void refreshUsage(p.accountId); }}
+                          >
+                            ↻{refreshCount != null ? ` ${refreshCount}` : ''}
+                          </span>
+                          <UsageRing usage={u} />
+                        </span>
+                      )}
                       <span className="model-picker__chevron" aria-hidden="true">›</span>
                     </button>
                   );
@@ -198,7 +271,7 @@ export function ChatModelPicker({ bot, onNote, compact = false }: { bot: Bot; on
               </>
             ) : (
               <>
-                <button type="button" role="menuitem" className="model-picker__back" onClick={() => setLevel(null)} aria-label="Back to providers">
+                <button type="button" role="menuitem" className="model-picker__back" onClick={() => { setLevel(null); setConfirmResetKey(null); }} aria-label="Back to providers">
                   <span aria-hidden="true">‹</span>
                   <span className="model-picker__name">{active.name} · {active.account}</span>
                   {needsReconnect(active, usage ? usageFor(active, usage) : undefined) ? <ReconnectPill note={reconnectNote(active, usage ? usageFor(active, usage) : undefined)} /> : <UsageRing usage={usage ? usageFor(active, usage) : undefined} />}
@@ -211,18 +284,66 @@ export function ChatModelPicker({ bot, onNote, compact = false }: { bot: Bot; on
                       <span className="model-picker__main"><span className="model-picker__name">Reconnect in Settings → AI models</span></span>
                     </button>
                   </>
-                ) : usage && <div className="model-picker__usage">{usageTooltip(usageFor(active, usage))}</div>}
+                ) : (() => {
+                  const activeUsage = usage ? usageFor(active, usage) : undefined;
+                  const resetCount = activeUsage?.resetCredits?.availableCount ?? 0;
+                  const confirming = confirmResetKey === active.key;
+                  return (
+                    <div className="model-picker__usage-box">
+                      {usage && <div className="model-picker__usage" title={usageRefreshTooltip(activeUsage)}>{usageTooltip(activeUsage)}</div>}
+                      <div className="model-picker__usage-actions">
+                        <button
+                          type="button"
+                          className="model-picker__action-btn has-usage-tip"
+                          disabled={refreshingUsage}
+                          title={usageRefreshTooltip(activeUsage)}
+                          data-tooltip={usageRefreshTooltip(activeUsage)}
+                          onClick={(e) => { e.stopPropagation(); void refreshUsage(active.accountId); }}
+                        >
+                          {refreshingUsage ? '↻ Refreshing…' : '↻ Refresh models & usage'}
+                        </button>
+                        {resetCount > 0 && (
+                          confirming ? (
+                            <button
+                              type="button"
+                              className="model-picker__action-btn is-confirm has-usage-tip"
+                              disabled={refreshingUsage}
+                              title={usageRefreshTooltip(activeUsage)}
+                              data-tooltip={usageRefreshTooltip(activeUsage)}
+                              onClick={(e) => { e.stopPropagation(); void consumeUsageRefresh(active); }}
+                            >
+                              Confirm reset ({resetCount} left)
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="model-picker__action-btn is-credit has-usage-tip"
+                              disabled={refreshingUsage}
+                              title={usageRefreshTooltip(activeUsage)}
+                              data-tooltip={usageRefreshTooltip(activeUsage)}
+                              onClick={(e) => { e.stopPropagation(); setConfirmResetKey(active.key); }}
+                            >
+                              Use usage refresh ({resetCount} left)
+                            </button>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
                 {active.models.map((m) => {
                   const isSel = selected?.key === active.key && (selected.model || active.defaultModel) === m.id;
                   const locked = m.available === false;
+                  const activeUsage = usage ? usageFor(active, usage) : undefined;
                   return (
                     <button key={m.id || 'default'} type="button" role="menuitemradio" aria-checked={isSel} aria-disabled={locked} disabled={locked}
+                      title={locked ? (m.hint || 'Not on your plan') : usageRefreshTooltip(activeUsage)}
                       className={`model-picker__row${isSel ? ' is-selected' : ''}${locked ? ' is-unavailable' : ''}`}
                       onClick={() => { if (locked) return; if (isSel) close(); else void choose(active.kind, m.id, `${active.name} · ${m.name}`, active.accountId); }}>
                       <span className="model-picker__check" aria-hidden="true">{isSel ? '✓' : ''}</span>
                       <span className="model-picker__main">
                         <span className="model-picker__name">{m.name}{m.isDefault ? <span className="model-picker__tag">default</span> : null}</span>
-                        {locked ? <span className="model-picker__hint">{m.hint || 'Not on your plan'}</span> : <BestForTags tags={tagsForModel(rankings, active.family || active.provider, m.id)} />}
+                        {locked ? <span className="model-picker__hint">{m.hint || 'Not on your plan'}</span> : <BestForTags tags={tagsForModel(rankings, active.family || active.provider, m.id, active.accountId)} />}
                       </span>
                     </button>
                   );

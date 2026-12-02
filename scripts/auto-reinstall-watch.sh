@@ -14,10 +14,13 @@ export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer
 STATE_DIR="$REPO/.local"
 mkdir -p "$STATE_DIR"
 LAST_INSTALL_FILE="$STATE_DIR/watch-last-installed-at"
+IOS_LAST_INSTALL_FILE="$STATE_DIR/ios-last-installed-at"
 IOS_EXPIRY_FILE="$STATE_DIR/ios-profile-expires-at"
 WATCH_EXPIRY_FILE="$STATE_DIR/watch-profile-expires-at"
 LAST_NOTIFY_FILE="$STATE_DIR/watch-last-notified-at"
 RELEASE_HASH_FILE="$STATE_DIR/assistant-native-release"
+IOS_RELEASE_HASH_FILE="$STATE_DIR/ios-native-release"
+WATCH_RELEASE_HASH_FILE="$STATE_DIR/watch-native-release"
 LOG_FILE="$STATE_DIR/watch-auto-reinstall.log"
 
 # Refresh every 5 days (432,000s) OR whenever either installed provisioning profile
@@ -41,6 +44,10 @@ last_install=$(cat "$LAST_INSTALL_FILE" 2>/dev/null || echo 0)
 [[ "$last_install" =~ ^[0-9]+$ ]] || last_install=0
 age_sec=$((now_sec - last_install))
 
+ios_last_install=$(cat "$IOS_LAST_INSTALL_FILE" 2>/dev/null || echo "$last_install")
+[[ "$ios_last_install" =~ ^[0-9]+$ ]] || ios_last_install=0
+ios_age_sec=$((now_sec - ios_last_install))
+
 ios_expiry=$(cat "$IOS_EXPIRY_FILE" 2>/dev/null || echo 0)
 [[ "$ios_expiry" =~ ^[0-9]+$ ]] || ios_expiry=0
 watch_expiry=$(cat "$WATCH_EXPIRY_FILE" 2>/dev/null || echo 0)
@@ -53,6 +60,14 @@ current_hash=$(git ls-files -c -o --exclude-standard -z -- desktop/ios desktop/s
   xargs -0 shasum -a 256 2>/dev/null | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1 || echo "")
 saved_hash=$(cat "$RELEASE_HASH_FILE" 2>/dev/null || echo "")
 
+current_ios_hash=$(git ls-files -c -o --exclude-standard -z -- desktop/ios/MyAssistant desktop/ios/MyAssistant.xcodeproj desktop/shared 2>/dev/null |
+  xargs -0 shasum -a 256 2>/dev/null | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1 || echo "")
+saved_ios_hash=$(cat "$IOS_RELEASE_HASH_FILE" 2>/dev/null || echo "")
+
+current_watch_hash=$(git ls-files -c -o --exclude-standard -z -- desktop/ios/MyAssistantWatch 2>/dev/null |
+  xargs -0 shasum -a 256 2>/dev/null | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1 || echo "")
+saved_watch_hash=$(cat "$WATCH_RELEASE_HASH_FILE" 2>/dev/null || echo "")
+
 needs_reinstall=0
 needs_ios=0
 needs_watch=0
@@ -62,46 +77,52 @@ if [[ $FORCE -eq 1 ]]; then
   needs_ios=1
   needs_watch=1
   reason="forced reinstall"
-elif [[ -n "$current_hash" && "$current_hash" != "$saved_hash" ]]; then
-  needs_reinstall=1
-  needs_ios=1
-  needs_watch=1
-  reason="iOS/Watch native source code updated"
-elif [[ $ios_expiry -eq 0 || $ios_rem -le $RENEW_BEFORE_EXPIRY_SEC ]]; then
-  needs_reinstall=1
-  needs_ios=1
-  if [[ $ios_expiry -eq 0 ]]; then
-    reason="iPhone provisioning profile expiration unknown (verifying fresh 7-day profile)"
-  elif [[ $ios_rem -le 0 ]]; then
-    reason="iPhone provisioning profile expired"
-  else
-    reason="iPhone provisioning profile expires in $((ios_rem / 3600))h"
-  fi
-fi
-
-if [[ $watch_expiry -eq 0 || $watch_rem -le $RENEW_BEFORE_EXPIRY_SEC ]]; then
-  needs_reinstall=1
-  needs_watch=1
-  if [[ -z "$reason" ]]; then
-    if [[ $watch_expiry -eq 0 ]]; then
-      reason="Watch provisioning profile expiration unknown"
-    elif [[ $watch_rem -le 0 ]]; then
-      reason="Watch provisioning profile expired"
+else
+  if [[ -n "$current_ios_hash" && "$current_ios_hash" != "$saved_ios_hash" ]]; then
+    needs_reinstall=1
+    needs_ios=1
+    reason="iPhone native source code updated"
+  elif [[ $ios_expiry -eq 0 || $ios_rem -le $RENEW_BEFORE_EXPIRY_SEC ]]; then
+    needs_reinstall=1
+    needs_ios=1
+    if [[ $ios_expiry -eq 0 ]]; then
+      reason="iPhone provisioning profile expiration unknown (verifying fresh 7-day profile)"
+    elif [[ $ios_rem -le 0 ]]; then
+      reason="iPhone provisioning profile expired"
     else
-      reason="Watch provisioning profile expires in $((watch_rem / 3600))h"
+      reason="iPhone provisioning profile expires in $((ios_rem / 3600))h"
     fi
+  elif [[ $ios_last_install -eq 0 || $ios_age_sec -ge $RENEW_INTERVAL_SEC ]]; then
+    needs_reinstall=1
+    needs_ios=1
+    reason="scheduled 5-day iPhone renewal before 7-day certificate expiry"
   fi
-fi
 
-if [[ $needs_reinstall -eq 0 && ( $last_install -eq 0 || $age_sec -ge $RENEW_INTERVAL_SEC ) ]]; then
-  needs_reinstall=1
-  needs_ios=1
-  needs_watch=1
-  reason="scheduled 5-day renewal before 7-day certificate expiry"
+  if [[ -n "$current_watch_hash" && "$current_watch_hash" != "$saved_watch_hash" ]]; then
+    needs_reinstall=1
+    needs_watch=1
+    [[ -n "$reason" ]] || reason="Apple Watch native source code updated"
+  elif [[ $watch_expiry -eq 0 || $watch_rem -le $RENEW_BEFORE_EXPIRY_SEC ]]; then
+    needs_reinstall=1
+    needs_watch=1
+    if [[ -z "$reason" ]]; then
+      if [[ $watch_expiry -eq 0 ]]; then
+        reason="Watch provisioning profile expiration unknown"
+      elif [[ $watch_rem -le 0 ]]; then
+        reason="Watch provisioning profile expired"
+      else
+        reason="Watch provisioning profile expires in $((watch_rem / 3600))h"
+      fi
+    fi
+  elif [[ $last_install -eq 0 || $age_sec -ge $RENEW_INTERVAL_SEC ]]; then
+    needs_reinstall=1
+    needs_watch=1
+    [[ -n "$reason" ]] || reason="scheduled 5-day Watch renewal before 7-day certificate expiry"
+  fi
 fi
 
 if [[ $needs_reinstall -eq 0 ]]; then
-  echo "[watch-autorenew] Up to date (iPhone expires in $((ios_rem / 3600))h, Watch expires in $((watch_rem / 3600))h, hash matches)."
+  echo "[watch-autorenew] Up to date (iPhone expires in $((ios_rem / 3600))h, Watch expires in $((watch_rem / 3600))h, hashes match)."
   exit 0
 fi
 
@@ -232,9 +253,16 @@ else
   echo "[watch-autorenew] Building and installing on iPhone ($IPHONE_ID) and Watch ($WATCH_ID)..."
 fi
 
-if DEVICE_ID="$IPHONE_ID" WATCH_DEVICE_ID="$WATCH_ID" INSTALL_WATCH="$INSTALL_WATCH_FLAG" "$REPO/desktop/ios/build-and-install.sh" >"$LOG_FILE" 2>&1; then
+if DEVICE_ID="$IPHONE_ID" WATCH_DEVICE_ID="$WATCH_ID" INSTALL_WATCH="$INSTALL_WATCH_FLAG" LAUNCH_APP=0 "$REPO/desktop/ios/build-and-install.sh" >"$LOG_FILE" 2>&1; then
+  printf '%s\n' "$now_sec" > "$IOS_LAST_INSTALL_FILE"
+  if [[ -n "$current_ios_hash" ]]; then
+    printf '%s\n' "$current_ios_hash" > "$IOS_RELEASE_HASH_FILE"
+  fi
   if [[ "$INSTALL_WATCH_FLAG" -eq 1 ]]; then
     printf '%s\n' "$now_sec" > "$LAST_INSTALL_FILE"
+    if [[ -n "$current_watch_hash" ]]; then
+      printf '%s\n' "$current_watch_hash" > "$WATCH_RELEASE_HASH_FILE"
+    fi
     if [[ -n "$current_hash" ]]; then
       printf '%s\n' "$current_hash" > "$RELEASE_HASH_FILE"
     fi

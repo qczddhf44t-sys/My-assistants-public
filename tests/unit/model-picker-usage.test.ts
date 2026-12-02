@@ -7,8 +7,8 @@ import path from 'node:path';
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'assistant-usage-tests-'));
 Object.assign(process.env, { SESSION_SECRET: 'test-session-secret-usage', HOST: '127.0.0.1', DEV_LOGIN: '1', NODE_ENV: 'test', MODEL_PROVIDER: 'codex', DB_PATH: path.join(temp, 'test.db'), FILES_PATH: path.join(temp, 'files'), ASSISTANT_CODEX_HOME: path.join(temp, 'codex') });
 
-const { COHERE_TRIAL_MONTHLY, codexUsage, estimatedPeriodUsage, geminiQuotaUsage, estimatedUsage, windowLabel, nextPacificMidnight, nextPacificMonthStart, pacificDay, pacificMonth, requestsThisMonth, noteRequest, watchCodexRateLimits, pushedCodexUsage } = await import('../../server/src/providers/usage.js');
-const { pickerProviders, pickerSelection, cleanModelName, accountShortName, usageTone, usageTooltip, usageFor, needsReconnect, reconnectNote } = await import('../../web/src/lib/chatModels.js');
+const { COHERE_TRIAL_MONTHLY, codexUsage, estimatedPeriodUsage, geminiQuotaUsage, estimatedUsage, windowLabel, nextPacificMidnight, nextPacificMonthStart, pacificDay, pacificMonth, requestsThisMonth, noteRequest, watchCodexRateLimits, pushedCodexUsage, setPushedCodexUsage } = await import('../../server/src/providers/usage.js');
+const { pickerProviders, pickerSelection, cleanModelName, accountShortName, usageTone, usageTooltip, usageRefreshTooltip, usageFor, needsReconnect, reconnectNote } = await import('../../web/src/lib/chatModels.js');
 
 test('Codex rate limits: remaining = 100 - worst window, reset seconds become ms', () => {
   const u = codexUsage({ rateLimits: { primary: { usedPercent: 4, windowDurationMins: 300, resetsAt: 1_800_000_000 }, secondary: { usedPercent: 31.6, windowDurationMins: 10080, resetsAt: 1_800_400_000 } } })!;
@@ -29,8 +29,23 @@ test('pushed account/rateLimits/updated notifications are cached per account', (
   let fn: (m: string, p: any) => void = () => {};
   const client = { on: (f: typeof fn) => { fn = f; } };
   watchCodexRateLimits('codex:t', client);
+  setPushedCodexUsage('codex:t', codexUsage({
+    rateLimits: { primary: { usedPercent: 2, windowDurationMins: 43200, resetsAt: 1_798_214_408 } },
+    rateLimitResetCredits: {
+      availableCount: 3,
+      credits: [
+        { id: 'c2', status: 'available', grantedAt: 1_794_509_853, expiresAt: 1_797_101_853, title: 'Full reset (Monthly)' },
+        { id: 'c1', status: 'available', grantedAt: 1_793_561_316, expiresAt: 1_796_153_316, title: 'Full reset (Monthly)' },
+        { id: 'c3', status: 'available', grantedAt: 1_795_664_363, expiresAt: 1_798_256_363, title: 'Full reset (Monthly)' },
+      ],
+    },
+  }));
+  assert.equal(pushedCodexUsage('codex:t')!.windows[0].label, 'Monthly');
+  assert.equal(pushedCodexUsage('codex:t')!.resetCredits?.availableCount, 3);
+  assert.deepEqual(pushedCodexUsage('codex:t')!.resetCredits?.credits.map((c) => c.id), ['c1', 'c2', 'c3']);
   fn('account/rateLimits/updated', { rateLimits: { primary: { usedPercent: 20, windowDurationMins: 300 } } });
   assert.equal(pushedCodexUsage('codex:t')!.remainingPercent, 80);
+  assert.equal(pushedCodexUsage('codex:t')!.resetCredits?.availableCount, 3);
   fn('other/event', {});
   assert.equal(pushedCodexUsage('codex:t')!.remainingPercent, 80);
 });
@@ -121,11 +136,32 @@ test('legacy connections are grouped by provider when no accounts exist', () => 
   assert.deepEqual(ps[0].models.map((m) => m.name), ['Account default', 'GPT-6.1 Sol']);
 });
 
-test('usage tone and tooltip are honest about unknown values', () => {
+test('usage tone and tooltip are honest about unknown values and show usage refreshes with expiry dates', () => {
   assert.equal(usageTone(96), 'good'); assert.equal(usageTone(30), 'warn'); assert.equal(usageTone(5), 'low'); assert.equal(usageTone(null), 'unknown');
   const tip = usageTooltip({ remainingPercent: 90, estimated: false, source: 'codex', windows: [{ label: '5-hour', usedPercent: 10, resetsAt: Date.parse('2026-11-16T10:30:00Z') }] }, Date.parse('2026-11-16T08:00:00Z'));
   assert.equal(tip, '5-hour: 90% left · resets 11:30');
   assert.match(usageTooltip({ remainingPercent: null, estimated: false, source: 'none', windows: [] }), /unknown/);
+
+  const adaTip = usageRefreshTooltip({
+    remainingPercent: 98,
+    estimated: false,
+    source: 'codex',
+    windows: [{ label: 'Monthly', usedPercent: 2, resetsAt: 1_798_214_408_000 }],
+    resetCredits: {
+      availableCount: 3,
+      credits: [
+        { id: 'c1', title: 'Full reset (Monthly)', expiresAt: 1_796_153_316_000 },
+        { id: 'c2', title: 'Full reset (Monthly)', expiresAt: 1_797_101_853_000 },
+        { id: 'c3', title: 'Full reset (Monthly)', expiresAt: 1_798_256_363_000 },
+      ],
+    },
+  }, Date.parse('2026-11-29T21:00:00Z'));
+  assert.match(adaTip, /Monthly: 98% left · resets/);
+  assert.match(adaTip, /Usage refreshes available: 3/);
+  assert.match(adaTip, /Refresh #1: Full reset \(Monthly\) · expires Tue,? 1 Dec, 20:28/);
+  assert.match(adaTip, /Refresh #2: Full reset \(Monthly\) · expires Sat,? 12 Dec, 19:57/);
+  assert.match(adaTip, /Refresh #3: Full reset \(Monthly\) · expires Sat,? 26 Dec, 04:39/);
+  assert.match(adaTip, /3 usage refreshes available to reset quota/);
 });
 
 const { isNoFreeTierError, GEMINI_NO_FREE_TIER } = await import('../../server/src/providers/gemini.js');

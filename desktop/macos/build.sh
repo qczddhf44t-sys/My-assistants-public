@@ -43,10 +43,12 @@ iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/AppIcon.icns"
 
 echo "Compiling My Assistants..."
 swiftc -O -module-cache-path "$MODULE_CACHE" -target arm64-apple-macos13 \
-  -framework Cocoa -framework WebKit -framework AVFoundation -framework Speech -framework Vision \
+  -framework Cocoa -framework WebKit -framework AVFoundation -framework Speech -framework Vision -framework UserNotifications \
   "$ROOT/Sources/main.swift" \
   "$ROOT/Sources/CompanionService.swift" \
+  "$ROOT/Sources/CuaDriver.swift" \
   "$REPO/desktop/shared/AssistantVoiceBridge.swift" \
+  "$REPO/desktop/shared/AssistantNotificationBridge.swift" \
   -o "$APP_DIR/Contents/MacOS/MyAssistant"
 
 cp "$ROOT/Info.plist" "$APP_DIR/Contents/Info.plist"

@@ -101,15 +101,31 @@
 .app-row__desc, .app-row__error { font-size: 12px; line-height: 16px; letter-spacing: 0.12px; color: var(--color-text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-height: 0; opacity: 0; transition: opacity 120ms; }
 .app-row:hover .app-row__desc { max-height: 16px; opacity: 1; }
 .app-row__error { max-height: 16px; opacity: 1; color: var(--color-danger-text); }
+.app-row__link { font-size: 12px; line-height: 16px; color: var(--color-primary); text-decoration: underline; }
+.app-connect-setup { grid-column: 1 / -1; display: grid; gap: 10px; padding: 12px; border-radius: 12px; background: var(--color-bg-tertiary); font-size: 13px; }
+.app-connect-setup label { display: grid; gap: 6px; }
+.app-connect-setup a { text-decoration: underline; }
+.app-connect-setup button { justify-self: start; }
+.app-connect-error { grid-column: 1 / -1; padding: 4px 12px 8px; color: var(--color-danger-text); font-size: 13px; }
 .app-row__connect { display: flex; align-items: center; justify-content: center; height: 26px; width: 97px; flex-shrink: 0; border-radius: var(--radius-full); background: var(--color-bg-tertiary); font-size: 12px; line-height: 16px; letter-spacing: 0.12px; color: var(--color-ink); }
 .app-row__connect:hover:not(:disabled) { background: var(--color-bg-secondary-hover); }
 .app-row__connected { display: flex; align-items: center; justify-content: center; gap: 4px; height: 26px; width: 97px; flex-shrink: 0; border-radius: var(--radius-full); font-size: 12px; line-height: 16px; letter-spacing: 0.12px; color: var(--color-text-tertiary); }
-.app-row__connected:not(.is-static):hover { background: var(--color-danger-bg); color: var(--color-danger-text); }
+.app-row__connected:not(.is-static):not(.is-manage):hover { background: var(--color-danger-bg); color: var(--color-danger-text); }
+.app-row__connected.is-manage:hover { background: var(--color-bg-secondary-hover); color: var(--color-ink); }
 .app-row__disconnect-label { display: none; }
 .app-row__connected:not(.is-static):hover .app-row__connected-label { display: none; }
 .app-row__connected:not(.is-static):hover .app-row__disconnect-label { display: inline; }
 .app-row__connected.is-confirm { background: var(--color-danger-bg); color: var(--color-danger-text); }
 .apps-empty { padding: 40px 0; text-align: center; font-size: 14px; color: var(--color-text-tertiary); }
+.apps-notice { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 12px; background: var(--color-bg-tertiary); font-size: 13px; line-height: 18px; color: var(--color-text-secondary); }
+.apps-notice.is-open { border: 1px solid var(--color-border-secondary); }
+.apps-notice__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.apps-notice__head > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.apps-notice__head a { color: var(--color-ink); text-decoration: underline; }
+.apps-notice__form { display: flex; align-items: center; gap: 8px; }
+.apps-notice__form .text-input { flex: 1 1 0; min-width: 0; }
+.apps-notice strong { color: var(--color-ink); font-weight: 500; }
+.apps-notice code { font-family: var(--font-mono-stack); font-size: 12px; }
 .menu__header { padding: 6px 10px 4px; font-size: 12px; line-height: 16px; color: var(--color-text-tertiary); }
 
 /* ---------- sign-in ---------- */

@@ -15,6 +15,7 @@ import { idleConfig, viewerCount } from './idle.js';
 import type { LibraryFile, Memory, Skill } from './types.js';
 import { honchoConfig, honchoStatus, pullHonchoConclusions, syncBotMemoriesToHoncho, syncConversationMessagesToHoncho } from './agent/honcho.js';
 import { effectiveMemoryBackend, getBotMemoryBackends, setAgentMemoryBackend, setConversationMemoryBackend } from './memory-backend.js';
+import { getServerMetrics } from './server-metrics.js';
 
 /**
  * Bot settings, skills, library, computer controls and memory maintenance.
@@ -22,7 +23,11 @@ import { effectiveMemoryBackend, getBotMemoryBackends, setAgentMemoryBackend, se
  */
 export const configApi = new Hono<AuthVars>();
 
-for (const p of ['/bots/*', '/skills/*', '/computer/*', '/honcho/*']) configApi.use(p, requireUser);
+for (const p of ['/bots/*', '/skills/*', '/computer/*', '/honcho/*', '/server-metrics']) configApi.use(p, requireUser);
+
+configApi.get('/server-metrics', (c) => {
+  return c.json(getServerMetrics(c.req.query('range')));
+});
 
 const ownBot = (userId: string, id: string) => {
   const b = getBotRow(id);

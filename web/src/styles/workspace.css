@@ -3,6 +3,26 @@
 .file-link>a{display:flex;flex:1;justify-content:space-between;gap:16px;color:inherit;text-decoration:none;min-width:0}.file-link>a:hover{color:#758261}.file-link>.btn{flex-shrink:0}
 .advanced-settings{margin:16px 0;color:var(--color-text-secondary,#777);font-size:13px}.advanced-settings summary{cursor:pointer;font-weight:500;color:var(--color-text-primary,#242424)}
 
+.routine-email-delivery {
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid #8883;
+  border-radius: 10px;
+}
+.routine-email-delivery h4 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+.routine-email-delivery p { margin: 0; overflow-wrap: anywhere; }
+.routine-email-delivery p + p { margin-top: 6px; }
+.routine-email-delivery .routine-email-status { font-weight: 600; }
+.routine-email-status span { font-weight: 400; }
+.routine-email-delivery .workspace-form { margin: 12px 0 0; gap: 8px; }
+.routine-email-delivery .workspace-field,
+.routine-email-delivery .workspace-form .job-controls { margin: 0; }
+.routine-email-delivery button:disabled { opacity: .55; cursor: default; }
+@media (max-width: 700px) {
+  .routine-email-delivery .workspace-field select { font-size: 16px; }
+  .routine-email-delivery .job-controls button { min-height: 44px; }
+}
+
 .chat{min-width:0}.mobile-toolbar,.mobile-nav-scrim{display:none}
 @media(max-width:1050px) and (min-width:701px){.sidebar{width:240px}.details{width:270px}}
 @media(max-width:700px){

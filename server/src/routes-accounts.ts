@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import { requireUser, type AuthVars } from './lib/auth.js';
 import { hub } from './lib/hub.js';
-import { ACCOUNT_PROVIDERS, listAccounts, defaultAccountId, createAccount, refreshAccount, startAccountLogin, completeAccountLogin, accountLoginState, cancelAccountLogin, testAccount, updateAccount, selectDefaultAccount, disconnectAccount, reconnectKeyAccount, syncAccountModelLists } from './providers/accounts.js';
+import { ACCOUNT_PROVIDERS, listAccounts, defaultAccountId, createAccount, refreshAccount, refreshAccounts, startAccountLogin, completeAccountLogin, accountLoginState, cancelAccountLogin, testAccount, updateAccount, selectDefaultAccount, disconnectAccount, reconnectKeyAccount, syncAccountModelLists } from './providers/accounts.js';
+import { usageForUser } from './llm-usage.js';
 export const accountsApi = new Hono<AuthVars>();
 accountsApi.use('/*',requireUser);
 function publicAccountError(error: unknown): string {
@@ -14,6 +15,15 @@ function publicAccountError(error: unknown): string {
 accountsApi.onError((error,c)=>c.json({error: publicAccountError(error)},400));
 accountsApi.get('/',async c=>{void syncAccountModelLists(c.get('user').id).catch(()=>{});return c.json({accounts:listAccounts(c.get('user').id),defaultAccountId:defaultAccountId(c.get('user').id),providers:ACCOUNT_PROVIDERS});});
 accountsApi.post('/',async c=>{const account=await createAccount(c.get('user').id,await c.req.json());return c.json({account},201);});
+accountsApi.post('/refresh', async (c) => {
+  const userId = c.get('user').id;
+  const { accountId } = await c.req.json<{ accountId?: string }>();
+  if (accountId !== undefined && (typeof accountId !== 'string' || !accountId.trim())) throw new Error('Choose an AI account to refresh.');
+  const failedAccounts = await refreshAccounts(userId, accountId);
+  hub.emit(userId, { type: 'roster' });
+  const usage = await usageForUser(userId, true);
+  return c.json({ accounts: listAccounts(userId), usage, failedAccounts });
+});
 accountsApi.put('/default',async c=>{const {accountId}=await c.req.json();selectDefaultAccount(c.get('user').id,String(accountId));hub.emit(c.get('user').id,{type:'roster'});return c.json({ok:true});});
 accountsApi.get('/:id/login',c=>c.json({login:accountLoginState(c.get('user').id,c.req.param('id'))}));
 accountsApi.post('/:id/login',async c=>c.json({login:await startAccountLogin(c.get('user').id,c.req.param('id'))}));

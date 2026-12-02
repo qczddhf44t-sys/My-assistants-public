@@ -1,5 +1,5 @@
 /*
- * Floating voice-call panel, a pixel copy of Grok Bot's call card (sizes in ~/.assistant-credentials SPEC).
+ * Floating voice-call panel, a pixel copy of Grok Bot's call card (sizes in ~/clone-handoff SPEC).
  * Dotted waveform: ./DottedWaveform.tsx (adapted from ElevenLabs UI live-waveform, MIT, and LiveKit
  * components-js agent bar visualizer, Apache-2.0; credits inside). Mic level via an AnalyserNode on a
  * requestAnimationFrame loop, the pattern used by openai-realtime-console (MIT) and pipecat voice-ui-kit

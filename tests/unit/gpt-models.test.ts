@@ -70,8 +70,8 @@ test('per-chat picker lists every GPT model from the account next to Gemini', ()
     defaultProvider: 'chatgpt', defaultModel: 'gpt-6.1-sol', showPaidProviders: false,
   };
   const opts = chatModelOptions(status);
-  assert.deepEqual(opts.map((o) => o.key), ['default', 'chatgpt::', 'chatgpt::gpt-6.1-sol', 'chatgpt::gpt-6-astra', 'chatgpt::gpt-7-pro', 'chatgpt::gpt-6-luna', 'gemini::gemini-2.5-flash']);
-  assert.match(opts[0].label, /ChatGPT · gpt-6\.1-sol/);
+  assert.deepEqual(opts.map((o) => o.key), ['chatgpt::', 'chatgpt::gpt-6.1-sol', 'chatgpt::gpt-6-astra', 'chatgpt::gpt-7-pro', 'chatgpt::gpt-6-luna', 'gemini::gemini-2.5-flash']);
+  assert.match(opts[0].label, /Settings model · gpt-6\.1-sol/);
   assert.equal(opts.find((o) => o.key === 'chatgpt::gpt-6-astra')!.label, 'ChatGPT — GPT-6-Astra');
   assert.equal(opts.some((o) => o.paid), false);
 });

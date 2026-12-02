@@ -28,10 +28,10 @@ test('a general assistant gets at most three everyday prompts', () => {
   assert.equal(chips[1].label, 'Plan my week');
 });
 
-test('a Frip Livry or dev bot gets development prompts', () => {
-  const frip = suggestedPromptsForBot({ name: 'frippy', description: 'Polish the Frip Livry app in Freebuff' });
-  assert.equal(frip.length, 3);
-  assert.deepEqual(frip.map((c) => c.id), ['reviewCode', 'debugError', 'planChange']);
+test('a dev bot gets development prompts', () => {
+  const devPrompts = suggestedPromptsForBot({ name: 'devbot', description: 'Polish the app in Freebuff' });
+  assert.equal(devPrompts.length, 3);
+  assert.deepEqual(devPrompts.map((c) => c.id), ['reviewCode', 'debugError', 'planChange']);
 
   const byCode = suggestedPromptsForBot({ name: 'Engineer', instructions: 'Help debug TypeScript and React' });
   assert.deepEqual(byCode.map((c) => c.id), ['reviewCode', 'debugError', 'planChange']);
@@ -51,7 +51,7 @@ test('a Mac access bot gets Mac prompts and fills remaining slots with general o
 });
 
 test('dev plus Mac access still prefers the three dev prompts and stays at max 3', () => {
-  const chips = suggestedPromptsForBot({ name: 'Frip Livry', description: 'dev work on the app', macAccess: true });
+  const chips = suggestedPromptsForBot({ name: 'Dev Bot', description: 'dev work on the app', macAccess: true });
   assert.equal(chips.length, 3);
   assert.deepEqual(chips.map((c) => c.id), ['reviewCode', 'debugError', 'planChange']);
 });

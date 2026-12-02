@@ -69,7 +69,7 @@ export const quickActionTemplates = {
   planWeek: suggestedPromptCatalog.planWeek.prompt,
 };
 
-const DEV_RE = /\b(frip|livry|freebuff|dev(?:elop(?:er|ment)?)?|coding|code|engineer|programming|debug|github|frontend|backend|typescript|javascript|react|swift|xcode|refactor|bug|software)\b/i;
+const DEV_RE = /\b(freebuff|dev(?:elop(?:er|ment)?)?|coding|code|engineer|programming|debug|github|frontend|backend|typescript|javascript|react|swift|xcode|refactor|bug|software)\b/i;
 const MAC_RE = /\b(mac|macos|os x|companion|finder)\b/i;
 const MAIL_RE = /\b(email|gmail|inbox|mailbox|imap)\b/i;
 const CAL_RE = /\b(calendar|agenda|schedule)\b/i;

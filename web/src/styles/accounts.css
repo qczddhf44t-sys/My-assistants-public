@@ -68,6 +68,20 @@
 }
 .account-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
 .account-title label { min-width: 0; }
+.account-title__meta { display: inline-flex; align-items: center; gap: 8px; align-self: end; margin-bottom: 2px; }
+.accounts-intro__actions { display: flex; justify-content: flex-end; align-items: center; }
+.account-usage-summary {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border-tertiary);
+  background: var(--color-bg-pane);
+}
+.account-usage-summary small { color: var(--color-text-secondary); line-height: 1.4; }
+.account-usage-summary strong { color: var(--color-text-primary); font-weight: 600; }
+.account-usage-credits { display: grid; gap: 2px; margin-top: 2px; padding-top: 4px; border-top: 1px dashed var(--color-border-tertiary); }
+.account-usage-credits__head strong { color: var(--color-success-text, #15803d); }
 .account-state {
   font-size: 12px;
   width: fit-content;

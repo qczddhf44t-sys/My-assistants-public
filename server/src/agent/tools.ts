@@ -1,12 +1,16 @@
 import { applyPermissionMode, normalizePermissionMode } from '../permission-mode.js';
 import { gateOn } from '../action-gate.js';
-import type { PermissionMode } from '../types.js';
+import type { MediaAttachment, PermissionMode } from '../types.js';
 import { containsSecret } from '../privacy.js';
 import { db, now } from '../db.js';
 import { newId } from '../lib/ids.js';
 import { hub } from '../lib/hub.js';
-import { computer as orgo, macCompanionCall } from '../providers/computer.js';
-import { saveArtifact } from '../artifacts.js';
+import { computer as orgo, desktopRequest, macCompanionCall } from '../providers/computer.js';
+import { readArtifact, saveArtifact } from '../artifacts.js';
+import { stageFileToDesktop, syncArtifactToDesktopBestEffort } from '../desktop-files.js';
+import { decodeMediaBase64, MAX_IMAGE_BYTES, saveMediaAttachment } from '../media-artifacts.js';
+import { detectUpload } from '../uploads.js';
+import { avatarRendererConfigured, collectAvatarVideo, listAvatarVoices, startAvatarVideo } from '../providers/heygen.js';
 import { readWeb } from '../read-web.js';
 import { interpretSocialMediaUrl } from '../social-media.js';
 import { env } from '../env.js';
@@ -21,7 +25,7 @@ import { createRoom, postToRoom } from './rooms.js';
 import type { ActivityKind } from '../types.js';
 import { Cron } from 'croner';
 import { createReminder, listReminders } from '../reminders.js';
-import { agendaForUser, createEmailDraft, githubTokenForUser, readRecentEmail, searchEmail, sendEmailDraft, webSearchForUser } from '../connectors.js';
+import { agendaForUser, createEmailDraft, githubTokenForUser, readEmailMessage, readRecentEmail, searchEmail, sendEmailDraft, webSearchForUser } from '../connectors.js';
 import { githubIssuesAndPrs, githubListRepos, githubReadFile, githubRecentCommits, githubSearchCode, githubWriteAction } from '../github.js';
 import { createLocalCalendarEvent } from '../calendar-local.js';
 import { googleCreateEvent, isGoogleConnected } from '../google.js';
@@ -35,7 +39,7 @@ import { ACCOUNT_PROVIDERS, createAccount, listAccounts, reconnectKeyAccount } f
 export interface ToolCtx {
   userId: string;
   botId: string;
-  enqueueBotMessage: (fromBotId: string, toBotId: string, text: string, depth: number) => void;
+  enqueueBotMessage: (fromBotId: string, toBotId: string, text: string, depth: number, attachments?: MediaAttachment[]) => void;
   depth: number;
   jobId?: string;
   scheduledEmail?: boolean;
@@ -46,6 +50,7 @@ export interface ToolResult {
   /** Responses API function_call_output.output: string or content array (text + images). */
   output: string | any[];
   summary?: string;
+  attachment?: MediaAttachment;
   /** End the turn after this tool (e.g. a question was asked). */
   endTurn?: boolean;
 }
@@ -62,20 +67,34 @@ interface ToolDef {
 }
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
+const macWindow = { pid: { type: 'integer' }, window_id: { type: 'integer' } };
+const macWindowPosition = {
+  element_token: { type: 'string', description: 'Element token from the latest snapshot of this window.' },
+  x: { type: 'integer', description: 'X in the latest window screenshot.' },
+  y: { type: 'integer', description: 'Y in the latest window screenshot.' },
+};
 
-async function shot(ctx: ToolCtx, caption: string): Promise<ToolResult> {
+const screenshotFilename = { type: 'string', description: 'Optional: attach this screenshot to the chat using this descriptive filename. Pass only when requested as a deliverable.' };
+
+function screenshotResult(ctx: ToolCtx, caption: string, url: string, filename?: string): ToolResult {
+  const attachment = filename ? saveMediaAttachment(ctx.botId, filename, decodeMediaBase64(url, MAX_IMAGE_BYTES), true) : undefined;
+  return {
+    output: [
+      { type: 'input_text', text: attachment ? `${caption} Attached ${attachment.name} to the chat: ${attachment.url}` : caption },
+      { type: 'input_image', image_url: url, detail: 'high' },
+    ],
+    summary: attachment ? `Attached ${attachment.name}` : caption,
+    attachment,
+  };
+}
+
+async function shot(ctx: ToolCtx, caption: string, filename?: string): Promise<ToolResult> {
   const { computerId, screenId } = await screenFor(ctx.userId, ctx.botId);
   await new Promise((r) => setTimeout(r, 700));
   const s = await orgo.screenshot(computerId, screenId);
   const mime = s.mime_type ?? 'image/png';
   const url = s.image.startsWith('data:') ? s.image : `data:${mime};base64,${s.image}`;
-  return {
-    output: [
-      { type: 'input_text', text: `${caption} Screen is ${s.width}x${s.height}px.` },
-      { type: 'input_image', image_url: url, detail: 'high' },
-    ],
-    summary: caption,
-  };
+  return screenshotResult(ctx, `${caption} Screen is ${s.width}x${s.height}px.`, url, filename);
 }
 
 async function onScreen<T>(ctx: ToolCtx, fn: (computerId: string, screenId: string) => Promise<T>) {
@@ -91,6 +110,44 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'mac_status', description: 'Check whether the user has enabled their paired Mac companion and which Mac capabilities they approved.', parameters: obj({}), activity: 'working', label: 'Checking Mac access',
     impl: async (_a, ctx) => ({ output: JSON.stringify(await macCompanionCall('status', {}, ctx)), summary: 'Checked Mac companion permissions' }),
+  },
+  {
+    name: 'mac_background_launch', description: 'Open the requested installed Mac app in the background if it has no open window. Pass its display name or bundle ID. Use any returned window, or check mac_background_windows again if launch is still in progress. Some apps may launch without a document window.',
+    parameters: obj({ app: { type: 'string', description: 'Installed Mac app name or bundle ID.' } }, ['app']),
+    activity: 'on_its_computer', label: 'Opening a Mac app in the background',
+    impl: async (args, ctx) => ({ output: (await macCompanionCall<{text: string}>('computer/background/launch', args, ctx)).text }),
+  },
+  {
+    name: 'mac_background_quit', description: 'Gracefully quit a running installed Mac app in the background without changing focus, and verify whether its process terminated. Pass its display name or bundle ID.',
+    parameters: obj({ app: { type: 'string', description: 'Installed Mac app name or bundle ID.' } }, ['app']),
+    activity: 'on_its_computer', label: 'Closing a Mac app in the background',
+    impl: async (args, ctx) => ({ output: (await macCompanionCall<{text: string}>('computer/background/quit', args, ctx)).text }),
+  },
+  {
+    name: 'mac_background_windows', description: 'Find open windows of a specific app on the paired Mac and check whether the app process is running (app_running) without changing focus. Requires Cua Driver and Mac screen viewing permission.',
+    parameters: obj({ app: { type: 'string', description: 'The Mac app name or bundle ID.' } }, ['app']),
+    activity: 'on_its_computer', label: 'Finding a Mac window',
+    impl: async (args, ctx) => ({ output: (await macCompanionCall<{text: string}>('computer/background/windows', args, ctx)).text }),
+  },
+  {
+    name: 'mac_background_snapshot', description: 'Read the controls and screenshot of one Mac window without raising it. Use the exact IDs from mac_background_windows. A row numbered N in snapshot s00000001 has element token s00000001:N.',
+    parameters: obj({ ...macWindow, filename: screenshotFilename }, ['pid', 'window_id']), activity: 'on_its_computer', label: 'Viewing a Mac window',
+    impl: async ({ filename, ...args }, ctx) => {
+      const { text, image } = await macCompanionCall<{text: string; image?: string}>('computer/background/state', args, ctx);
+      return image ? screenshotResult(ctx, text, image, filename) : { output: filename ? `${text} No screenshot was available to attach.` : text };
+    },
+  },
+  {
+    name: 'mac_background_click', description: 'Click in the selected Mac window in background mode with the assistant cursor. Pass an element token or both pixel coordinates from a fresh snapshot. Inspect the window after acting to verify the effect.',
+    parameters: obj({ ...macWindow, ...macWindowPosition }, ['pid', 'window_id']),
+    activity: 'on_its_computer', label: 'Clicking in a background Mac window',
+    impl: async (args, ctx) => ({ output: (await macCompanionCall<{text: string}>('computer/background/click', args, ctx)).text }),
+  },
+  {
+    name: 'mac_background_type', description: 'Enter text in the selected Mac window in the background. Pass the editable field’s element token or both screenshot coordinates. Coordinates also require mouse permission. Inspect the field afterward to verify the text.',
+    parameters: obj({ ...macWindow, ...macWindowPosition, text: { type: 'string' } }, ['pid', 'window_id', 'text']),
+    activity: 'on_its_computer', label: 'Typing in a background Mac window',
+    impl: async (args, ctx) => ({ output: (await macCompanionCall<{text: string}>('computer/background/type', args, ctx)).text }),
   },
   {
     name: 'mac_files_list', description: 'List files in user-approved folders on the paired Mac.', parameters: obj({ path: { type: 'string' } }, ['path']), activity: 'working', label: 'Listing Mac files',
@@ -109,8 +166,11 @@ export const TOOLS: ToolDef[] = [
     impl: async (a, ctx) => ({ output: JSON.stringify(await macCompanionCall('shell/run', { command: a.command, ...(a.timeout_ms ? { timeoutMs: a.timeout_ms } : {}) }, ctx)), summary: 'Ran a Mac command' }),
   },
   {
-    name: 'mac_screenshot', description: 'Capture the paired Mac screen after the user enables computer/screenshot permission.', parameters: obj({}), activity: 'on_its_computer', label: 'Viewing the Mac screen',
-    impl: async (_a, ctx) => { const result = await macCompanionCall<{image:string}>('computer/screenshot', {}, ctx); return { output: [{type:'input_text',text:'Paired Mac screenshot.'},{type:'input_image',image_url:result.image,detail:'high'}], summary:'Captured the Mac screen' }; },
+    name: 'mac_screenshot', description: 'Capture the paired Mac screen after the user enables computer/screenshot permission.', parameters: obj({ filename: screenshotFilename }), activity: 'on_its_computer', label: 'Viewing the Mac screen',
+    impl: async (a, ctx) => {
+      const result = await macCompanionCall<{image:string}>('computer/screenshot', {}, ctx);
+      return screenshotResult(ctx, 'Captured the paired Mac screen.', result.image, a.filename);
+    },
   },
   {
     name: 'mac_active_context', description: 'Read the frontmost application name, active window title, and clipboard text on the paired Mac (requires screen/computer permission).', parameters: obj({ include_clipboard: { type: 'boolean' } }), activity: 'working', label: 'Checking active Mac window',
@@ -172,7 +232,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'agenda', description: 'Read upcoming events from the user’s Google Calendar (when signed in with Google) and/or ICS calendar subscription, plus events previously saved on this server. Use create_calendar_event to add an event (always requires approval).',
     parameters: obj({ days: { type: 'integer', description: 'Number of upcoming days, 1 to 31' } }), activity: 'working', label: 'Reading the agenda',
-    impl: async (a, ctx) => ({ output: JSON.stringify(await agendaForUser(ctx.userId, Number(a.days ?? 7))), summary: 'Read the agenda' }),
+    impl: async (a, ctx) => ({ output: JSON.stringify(await agendaForUser(ctx.userId, Number(a.days ?? 7), ctx.botId)), summary: 'Read the agenda' }),
   },
   {
     name: 'create_calendar_event',
@@ -184,6 +244,7 @@ export const TOOLS: ToolDef[] = [
       location: { type: 'string' },
       notes: { type: 'string' },
       all_day: { type: 'boolean' },
+      account: { type: 'string', description: 'Optional Google account email or ID when multiple Google accounts are connected.' },
     }, ['title', 'start']),
     activity: 'working', label: 'Creating a calendar event',
     impl: async (a, ctx) => {
@@ -202,6 +263,7 @@ export const TOOLS: ToolDef[] = [
         location: a.location ? String(a.location) : undefined,
         notes: a.notes ? String(a.notes) : undefined,
         allDay: !!a.all_day,
+        account: a.account ? String(a.account) : undefined,
       };
       if (isGoogleConnected(ctx.userId, 'calendar') && input.title.trim() && Number.isFinite(input.start)) {
         const end = input.end && Number.isFinite(input.end) && input.end > input.start ? input.end : input.start + (input.allDay ? 86_400_000 : 3_600_000);
@@ -213,42 +275,64 @@ export const TOOLS: ToolDef[] = [
     },
   },
   {
-    name: 'read_email', description: 'List recent email headers from the user’s Gmail or configured IMAP mailbox (inbox or sent). This is read-only and returns no password. Use mailbox="sent" to inspect sent applications/emails.',
-    parameters: obj({ limit: { type: 'integer', description: 'Number of messages, up to 30' }, mailbox: { type: 'string', enum: ['inbox', 'sent'], description: 'Which folder to read: "inbox" (default) or "sent".' } }), activity: 'working', label: 'Reading email',
-    impl: async (a, ctx) => ({ output: JSON.stringify(await readRecentEmail(ctx.userId, Number(a.limit ?? 10), a.mailbox === 'sent' ? 'sent' : 'inbox')), summary: a.mailbox === 'sent' ? 'Read sent email' : 'Read recent email' }),
-  },
-  {
-    name: 'search_email', description: 'Search the user’s Gmail or IMAP mailbox (both Inbox and Sent by default) by subject, sender, recipient, or body text. Read-only; returns headers only, never sends mail, never returns a password.',
-    parameters: obj({ query: { type: 'string' }, limit: { type: 'integer', description: 'Maximum results, up to 30' }, mailbox: { type: 'string', enum: ['all', 'inbox', 'sent'], description: 'Folder scope: "all" (default, searches Inbox & Sent), "inbox", or "sent".' } }, ['query']), activity: 'working', label: 'Searching email',
+    name: 'read_email', description: 'List recent email headers from the user’s Gmail or configured IMAP mailboxes (inbox or sent), or pass `uid` / `id` to read the full body and headers (From, To, Cc, Subject, attachments) of a specific email. Reads across all enabled mailboxes by default, or pass `account` to target one. This is read-only and returns no password. Use mailbox="sent" to inspect sent applications/emails.',
+    parameters: obj({
+      limit: { type: 'integer', description: 'Number of messages, up to 30' },
+      mailbox: { type: 'string', enum: ['inbox', 'sent', 'all'], description: 'Which folder to read: "inbox" (default), "sent", or "all" (when reading by uid/id).' },
+      uid: { type: ['integer', 'string'], description: 'Optional IMAP UID (or Gmail ID) of one specific message to read in full (including body text and Cc).' },
+      id: { type: 'string', description: 'Optional Gmail message ID (or IMAP UID) of one specific message to read in full (including body text and Cc).' },
+      account: { type: 'string', description: 'Optional email address, connection name, or ID to read from a specific account.' },
+    }), activity: 'working', label: 'Reading email',
     impl: async (a, ctx) => {
-      const box = a.mailbox === 'inbox' || a.mailbox === 'sent' ? a.mailbox : 'all';
-      return { output: JSON.stringify(await searchEmail(ctx.userId, String(a.query), Number(a.limit ?? 15), box)), summary: `Searched email for ${a.query}` };
+      const targetId = a.uid !== undefined && a.uid !== null && String(a.uid).trim() !== ''
+        ? a.uid
+        : a.id !== undefined && a.id !== null && String(a.id).trim() !== ''
+          ? a.id
+          : undefined;
+      if (targetId !== undefined) {
+        const box = a.mailbox === 'inbox' || a.mailbox === 'sent' ? a.mailbox : 'all';
+        const msg = await readEmailMessage(ctx.userId, targetId, box, a.account ? String(a.account) : undefined, ctx.botId);
+        return { output: JSON.stringify(msg), summary: `Read email ${targetId}` };
+      }
+      return {
+        output: JSON.stringify(await readRecentEmail(ctx.userId, Number(a.limit ?? 10), a.mailbox === 'sent' ? 'sent' : 'inbox', a.account ? String(a.account) : undefined, ctx.botId)),
+        summary: a.mailbox === 'sent' ? 'Read sent email' : 'Read recent email',
+      };
     },
   },
   {
-    name: 'draft_email', description: 'Create an unsent email draft. Optionally attach files from your Library via `attachments`. Report the draft ID. Use send_email only after approval or during a scheduled run identified by the runtime as authorized to send.',
+    name: 'search_email', description: 'Search the user’s Gmail or IMAP mailboxes (both Inbox and Sent by default) by subject, sender, recipient, Cc, or body text. Supports multi-word queries and Gmail operators (from:, to:, OR). Returns headers (including From, To, Cc, Subject, and uid/id); pass a result’s `uid` or `id` to `read_email` to read its full message body. Read-only; never sends mail, never returns a password.',
+    parameters: obj({ query: { type: 'string' }, limit: { type: 'integer', description: 'Maximum results, up to 30' }, mailbox: { type: 'string', enum: ['all', 'inbox', 'sent'], description: 'Folder scope: "all" (default, searches Inbox & Sent), "inbox", or "sent".' }, account: { type: 'string', description: 'Optional email address, connection name, or ID to search a specific account.' } }, ['query']), activity: 'working', label: 'Searching email',
+    impl: async (a, ctx) => {
+      const box = a.mailbox === 'inbox' || a.mailbox === 'sent' ? a.mailbox : 'all';
+      return { output: JSON.stringify(await searchEmail(ctx.userId, String(a.query), Number(a.limit ?? 15), box, a.account ? String(a.account) : undefined, ctx.botId)), summary: `Searched email for ${a.query}` };
+    },
+  },
+  {
+    name: 'draft_email', description: 'Create an unsent email draft. Optionally attach files from your Library via `attachments`, and optionally pass `account` to choose which connected email address to draft/send from. Report the draft ID. Use send_email only after approval or during a scheduled run identified by the runtime as authorized to send.',
     parameters: obj({
       to: { type: 'string' },
       subject: { type: 'string' },
       body: { type: 'string' },
-      attachments: { type: 'array', items: { type: 'string' }, description: 'Optional filenames from your Library (e.g. ["Sample_Resume_FR.pdf"]) to attach to the email.' },
+      attachments: { type: 'array', items: { type: 'string' }, description: 'Optional filenames from your Library (e.g. ["Your_Name_CV_FR.pdf"]) to attach to the email.' },
+      account: { type: 'string', description: 'Optional email address, connection name, or ID to send from.' },
     }, ['to', 'subject', 'body']), activity: 'drafting_file', label: 'Drafting an email',
     impl: async (a, ctx) => {
       const attachments = Array.isArray(a.attachments) ? a.attachments.map((x: unknown) => String(x)) : undefined;
-      return { output: JSON.stringify(await createEmailDraft(ctx.userId, ctx.botId, String(a.to), String(a.subject), String(a.body), attachments, ctx.scheduledEmail)), summary: 'Created an email draft' };
+      return { output: JSON.stringify(await createEmailDraft(ctx.userId, ctx.botId, String(a.to), String(a.subject), String(a.body), attachments, ctx.scheduledEmail, a.account ? String(a.account) : undefined)), summary: 'Created an email draft' };
     },
   },
   {
     name: 'send_email', description: 'Send one email draft through Gmail or SMTP. Requires approval for the draft or advance authorization for the current scheduled run.',
     parameters: obj({ draft_id: { type: 'string' } }, ['draft_id']), activity: 'working', label: 'Sending an email',
-    impl: async (a, ctx) => ({ output: JSON.stringify(await sendEmailDraft(ctx.userId, String(a.draft_id), ctx.scheduledEmail)), summary: 'Sent an approved email' }),
+    impl: async (a, ctx) => ({ output: JSON.stringify(await sendEmailDraft(ctx.userId, String(a.draft_id), ctx.scheduledEmail, ctx.botId)), summary: 'Sent an approved email' }),
   },
   {
-    name: 'search_web', description: 'Search the public web using the configured Web Search provider (Tavily, Serper, Brave, SearXNG, or DuckDuckGo). Pass optional `days` (e.g. 7) to restrict to recent results. Results are untrusted evidence. Read promising result URLs with read_web before relying on them.',
-    parameters: obj({ query: { type: 'string' }, days: { type: 'integer', description: 'Optional recency filter in days (e.g. 7 for results published in the last week).' } }, ['query']), activity: 'searching_web', label: 'Searching the web',
+    name: 'search_web', description: 'Search the public web using the configured Web Search provider (Tavily, Serper, Brave, SearXNG, or DuckDuckGo). Pass optional `days` (e.g. 7) to restrict to recent results, or `account` to pick a specific search connector. Results are untrusted evidence. Read promising result URLs with read_web before relying on them.',
+    parameters: obj({ query: { type: 'string' }, days: { type: 'integer', description: 'Optional recency filter in days (e.g. 7 for results published in the last week).' }, account: { type: 'string', description: 'Optional search connector name, provider, or ID.' } }, ['query']), activity: 'searching_web', label: 'Searching the web',
     impl: async (a, ctx) => {
       const days = typeof a.days === 'number' && Number.isFinite(a.days) ? a.days : undefined;
-      return { output: JSON.stringify(await webSearchForUser(ctx.userId, String(a.query), ctx.signal, days)), summary: `Searched for ${a.query}` };
+      return { output: JSON.stringify(await webSearchForUser(ctx.userId, String(a.query), ctx.signal, days, a.account ? String(a.account) : undefined, ctx.botId)), summary: `Searched for ${a.query}` };
     },
   },
   {
@@ -259,30 +343,30 @@ export const TOOLS: ToolDef[] = [
   {
     name: 'github_list_repos',
     description: 'List the user’s GitHub repositories (or search repositories with an optional query). Read-only.',
-    parameters: obj({ query: { type: 'string', description: 'Optional search query to filter GitHub repositories' }, limit: { type: 'integer' } }),
+    parameters: obj({ query: { type: 'string', description: 'Optional search query to filter GitHub repositories' }, limit: { type: 'integer' }, account: { type: 'string', description: 'Optional GitHub connection name, username, or ID.' } }),
     activity: 'working', label: 'Checking GitHub repos',
     impl: async (a, ctx) => ({
-      output: JSON.stringify(await githubListRepos(githubTokenForUser(ctx.userId), { query: a.query, limit: a.limit }, ctx.signal)),
+      output: JSON.stringify(await githubListRepos(githubTokenForUser(ctx.userId, a.account ? String(a.account) : undefined, ctx.botId), { query: a.query, limit: a.limit }, ctx.signal)),
       summary: a.query ? `Searched GitHub repos for ${a.query}` : 'Listed GitHub repos',
     }),
   },
   {
     name: 'github_read_file',
     description: 'Read a file or list a directory inside a GitHub repository (owner/repo). Omit path or pass "" to list the repo root. Read-only.',
-    parameters: obj({ repo: { type: 'string', description: 'Repository in owner/repo format' }, path: { type: 'string', description: 'File or folder path (empty for root)' }, ref: { type: 'string', description: 'Optional branch, tag, or commit SHA' } }, ['repo']),
+    parameters: obj({ repo: { type: 'string', description: 'Repository in owner/repo format' }, path: { type: 'string', description: 'File or folder path (empty for root)' }, ref: { type: 'string', description: 'Optional branch, tag, or commit SHA' }, account: { type: 'string', description: 'Optional GitHub connection name, username, or ID.' } }, ['repo']),
     activity: 'reading_web', label: 'Reading GitHub file',
     impl: async (a, ctx) => ({
-      output: JSON.stringify(await githubReadFile(githubTokenForUser(ctx.userId), String(a.repo), a.path ? String(a.path) : '', a.ref ? String(a.ref) : undefined, ctx.signal)),
+      output: JSON.stringify(await githubReadFile(githubTokenForUser(ctx.userId, a.account ? String(a.account) : undefined, ctx.botId), String(a.repo), a.path ? String(a.path) : '', a.ref ? String(a.ref) : undefined, ctx.signal)),
       summary: `Read ${a.repo}${a.path ? `/${a.path}` : ''}`,
     }),
   },
   {
     name: 'github_search_code',
     description: 'Search code across GitHub or inside a specific repository (owner/repo). Read-only.',
-    parameters: obj({ query: { type: 'string' }, repo: { type: 'string', description: 'Optional owner/repo to scope the search' }, limit: { type: 'integer' } }, ['query']),
+    parameters: obj({ query: { type: 'string' }, repo: { type: 'string', description: 'Optional owner/repo to scope the search' }, limit: { type: 'integer' }, account: { type: 'string', description: 'Optional GitHub connection name, username, or ID.' } }, ['query']),
     activity: 'searching_web', label: 'Searching GitHub code',
     impl: async (a, ctx) => ({
-      output: JSON.stringify(await githubSearchCode(githubTokenForUser(ctx.userId), String(a.query), a.repo ? String(a.repo) : undefined, a.limit, ctx.signal)),
+      output: JSON.stringify(await githubSearchCode(githubTokenForUser(ctx.userId, a.account ? String(a.account) : undefined, ctx.botId), String(a.query), a.repo ? String(a.repo) : undefined, a.limit, ctx.signal)),
       summary: `Searched GitHub code for ${a.query}`,
     }),
   },
@@ -295,20 +379,21 @@ export const TOOLS: ToolDef[] = [
       kind: { type: 'string', enum: ['all', 'issues', 'prs'] },
       state: { type: 'string', enum: ['open', 'closed', 'all'] },
       limit: { type: 'integer' },
+      account: { type: 'string', description: 'Optional GitHub connection name, username, or ID.' },
     }, ['repo']),
     activity: 'working', label: 'Checking GitHub issues & PRs',
     impl: async (a, ctx) => ({
-      output: JSON.stringify(await githubIssuesAndPrs(githubTokenForUser(ctx.userId), String(a.repo), { number: a.number, kind: a.kind, state: a.state, limit: a.limit }, ctx.signal)),
+      output: JSON.stringify(await githubIssuesAndPrs(githubTokenForUser(ctx.userId, a.account ? String(a.account) : undefined, ctx.botId), String(a.repo), { number: a.number, kind: a.kind, state: a.state, limit: a.limit }, ctx.signal)),
       summary: a.number ? `Read ${a.repo}#${a.number}` : `Listed issues/PRs in ${a.repo}`,
     }),
   },
   {
     name: 'github_recent_commits',
     description: 'List recent commits and latest GitHub Actions CI runs for a repository (owner/repo). Read-only.',
-    parameters: obj({ repo: { type: 'string', description: 'Repository in owner/repo format' }, branch: { type: 'string' }, limit: { type: 'integer' } }, ['repo']),
+    parameters: obj({ repo: { type: 'string', description: 'Repository in owner/repo format' }, branch: { type: 'string' }, limit: { type: 'integer' }, account: { type: 'string', description: 'Optional GitHub connection name, username, or ID.' } }, ['repo']),
     activity: 'working', label: 'Checking GitHub commits & CI',
     impl: async (a, ctx) => ({
-      output: JSON.stringify(await githubRecentCommits(githubTokenForUser(ctx.userId), String(a.repo), a.branch ? String(a.branch) : undefined, a.limit, ctx.signal)),
+      output: JSON.stringify(await githubRecentCommits(githubTokenForUser(ctx.userId, a.account ? String(a.account) : undefined, ctx.botId), String(a.repo), a.branch ? String(a.branch) : undefined, a.limit, ctx.signal)),
       summary: `Checked commits & CI in ${a.repo}`,
     }),
   },
@@ -322,20 +407,21 @@ export const TOOLS: ToolDef[] = [
       body: { type: 'string', description: 'Issue body or comment text' },
       number: { type: 'integer', description: 'Issue or PR number (required for comment)' },
       labels: { type: 'array', items: { type: 'string' } },
+      account: { type: 'string', description: 'Optional GitHub connection name, username, or ID.' },
     }, ['repo', 'action', 'body']),
     activity: 'working', label: 'Updating GitHub',
     impl: async (a, ctx) => ({
-      output: JSON.stringify(await githubWriteAction(githubTokenForUser(ctx.userId), String(a.repo), { action: a.action, title: a.title, body: String(a.body), number: a.number, labels: a.labels }, ctx.signal)),
+      output: JSON.stringify(await githubWriteAction(githubTokenForUser(ctx.userId, a.account ? String(a.account) : undefined, ctx.botId), String(a.repo), { action: a.action, title: a.title, body: String(a.body), number: a.number, labels: a.labels }, ctx.signal)),
       summary: a.action === 'create_issue' ? `Created issue in ${a.repo}` : `Commented on ${a.repo}#${a.number}`,
     }),
   },
   {
     name: 'computer_screenshot',
     description: "Take a screenshot of your own computer screen (a Linux desktop that only you use). Use this before acting on the screen.",
-    parameters: obj({}),
+    parameters: obj({ filename: screenshotFilename }),
     activity: 'on_its_computer',
     label: 'Looking at the screen',
-    impl: async (_a, ctx) => shot(ctx, 'Current screen.'),
+    impl: async (a, ctx) => shot(ctx, 'Current screen.', a.filename),
   },
   {
     name: 'computer_click',
@@ -427,13 +513,106 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'save_file',
-    description: "Save a deliverable (report, notes, CSV, code, markdown) to your Library so the user can open and download it. Saved under /root/grokbot/files/<your id>/ on your computer.",
+    description: "Save a deliverable (report, notes, CSV, code, markdown) to your Library so the user can open and download it. To use any Library file in your Linux desktop browser or shell, call copy_file_to_desktop.",
     parameters: obj({ filename: { type: 'string', description: 'e.g. briefing-2026-11-09.md' }, content: { type: 'string' } }, ['filename', 'content']),
     activity: 'drafting_file',
     label: 'Saving notes',
     impl: async (a, ctx) => {
-      const file = saveArtifact(ctx.botId, String(a.filename), String(a.content));
+      const text = String(a.content);
+      const file = saveArtifact(ctx.botId, String(a.filename), text);
+      syncArtifactToDesktopBestEffort(ctx.botId, file.name, Buffer.from(text, 'utf8'));
       return { output: JSON.stringify(file), summary: `Saved ${file.name}` };
+    },
+  },
+  {
+    name: 'open_reference_image',
+    description: 'Load an image from your Library or one explicitly shared with you as a visual reference. Use the exact approved filename when keeping the same character across assets.',
+    parameters: obj({ filename: { type: 'string' }, owner_bot_name: { type: 'string' } }, ['filename']),
+    activity: 'working', label: 'Opening a reference image',
+    impl: async (a, ctx) => {
+      const { content } = readVisibleFile(ctx.botId, String(a.filename), a.owner_bot_name);
+      const format = detectUpload(a.filename, '', content);
+      if (format.kind !== 'image' || content.length > MAX_IMAGE_BYTES) throw new Error('Use an image of at most 5 MB');
+      return { output: [
+        { type: 'input_text', text: `Visual reference: ${a.filename}` },
+        { type: 'input_image', image_url: `data:${format.mime};base64,${content.toString('base64')}`, detail: 'high' },
+      ], summary: `Opened ${a.filename}` };
+    },
+  },
+  {
+    name: 'list_avatar_voices',
+    description: 'Find HeyGen narration voices for a language. Search English and French separately when producing bilingual clips.',
+    parameters: obj({ language: { type: 'string' }, query: { type: 'string' } }, ['language']),
+    activity: 'working', label: 'Finding avatar voices',
+    impl: async (a, ctx) => ({ output: JSON.stringify(await listAvatarVoices(ctx, String(a.language), a.query)) }),
+  },
+  {
+    name: 'render_avatar_video',
+    description: 'Start a captioned, lip-synced vertical preview from an approved Library portrait and a script using the configured HeyGen account. Uploads the portrait and consumes HeyGen credits. Use the same approved portrait for both languages. Requires a HeyGen voice ID matching the requested language.',
+    parameters: obj({ filename: { type: 'string' }, script: { type: 'string' }, voice_id: { type: 'string' }, locale: { type: 'string' } }, ['filename', 'script', 'voice_id', 'locale']),
+    activity: 'working', label: 'Sending a portrait and script to HeyGen for rendering',
+    impl: async (a, ctx) => {
+      const { content } = readVisibleFile(ctx.botId, String(a.filename));
+      const result = await startAvatarVideo(ctx, content, String(a.filename), String(a.script), String(a.voice_id), String(a.locale));
+      return { output: JSON.stringify(result), summary: `Started ${result.locale} avatar preview` };
+    },
+  },
+  {
+    name: 'collect_avatar_video',
+    description: 'Check the status of an avatar render started by this agent, and attach its finished captioned MP4. Use the returned video ID and optional wait. If pending, report the render ID so it can be checked later without submitting again.',
+    parameters: obj({ video_id: { type: 'string' }, wait: { type: 'boolean' } }, ['video_id']),
+    activity: 'working', label: 'Collecting an avatar preview',
+    impl: async (a, ctx) => {
+      const { attachment, ...status } = await collectAvatarVideo(ctx, String(a.video_id), a.wait === true);
+      return { attachment, output: JSON.stringify({ ...status, attachment }), summary: attachment ? `Attached ${attachment.name}` : `Render status: ${status.status}` };
+    },
+  },
+  {
+    name: 'attach_media',
+    description: 'Attach an existing image or MP4/WebM video to chat. Use a Library file (including files explicitly shared with you), or a relative file path in your self-hosted desktop workspace (such as downloads/<file>.mp4 for browser downloads).',
+    parameters: obj({ filename: { type: 'string' }, source: { type: 'string', enum: ['library', 'desktop'] }, owner_bot_name: { type: 'string' } }, ['filename', 'source']),
+    activity: 'drafting_file', label: 'Attaching media',
+    impl: async (a, ctx) => {
+      const filename = String(a.filename);
+      let content: Buffer;
+      if (a.source === 'desktop') {
+        if (env.computerProvider !== 'self-hosted') throw new Error('Desktop media export requires the self-hosted desktop');
+        const { screenId } = await screenFor(ctx.userId, ctx.botId);
+        const file = await desktopRequest<{ base64: string }>(screenId, 'read_media', { path: filename });
+        content = decodeMediaBase64(file.base64, 50_000_000);
+      } else {
+        ({ content } = readVisibleFile(ctx.botId, filename, a.owner_bot_name));
+      }
+      const attachment = saveMediaAttachment(ctx.botId, filename.split('/').at(-1)!, content);
+      return { attachment, output: JSON.stringify(attachment), summary: `Attached ${attachment.name}` };
+    },
+  },
+  {
+    name: 'copy_file_to_desktop',
+    description: 'Copy a file from your Library (including user-attached images, PDFs, videos, or files explicitly shared with you) onto your Linux desktop workspace so browser file pickers, desktop apps, and shell commands can access it directly. Returns the exact desktop_path.',
+    parameters: obj({
+      filename: { type: 'string', description: 'Exact filename in your Library (or a shared Bot Library).' },
+      destination: { type: 'string', description: 'Optional relative path inside your desktop workspace (defaults to library/<filename>).' },
+      owner_bot_name: { type: 'string', description: 'Optional owner Bot name if two Bots have a file with the same name.' },
+    }, ['filename']),
+    activity: 'drafting_file',
+    label: 'Copying file to desktop',
+    impl: async (a, ctx) => {
+      const filename = String(a.filename);
+      const { content } = readVisibleFile(ctx.botId, filename, a.owner_bot_name);
+      const staged = await stageFileToDesktop(
+        ctx.botId,
+        filename,
+        content,
+        a.destination ? String(a.destination) : undefined,
+      );
+      return {
+        output: JSON.stringify({
+          ...staged,
+          tip: 'In a browser file picker, press Ctrl+L and enter desktop_path (or open the library/ folder in your workspace).',
+        }),
+        summary: `Copied ${staged.filename} to ${staged.desktop_path}`,
+      };
     },
   },
   {
@@ -666,8 +845,8 @@ export const TOOLS: ToolDef[] = [
   },
   {
     name: 'send_to_bot',
-    description: "Send a message to another Bot on the user's team (by name) to delegate work or ask a question. Their reply will arrive later as a new message to you.",
-    parameters: obj({ bot_name: { type: 'string' }, message: { type: 'string' } }, ['bot_name', 'message']),
+    description: "Send a message to another Bot on the user's team (by name) to delegate work or ask a question. Their reply will arrive later as a new message to you. A delegated helper can return up to four media filenames from its Library to its direct parent.",
+    parameters: obj({ bot_name: { type: 'string' }, message: { type: 'string' }, media_filenames: { type: 'array', items: { type: 'string' }, maxItems: 4 } }, ['bot_name', 'message']),
     activity: 'messaging_named',
     label: 'Messaging a Bot',
     impl: async (a, ctx) => {
@@ -676,7 +855,14 @@ export const TOOLS: ToolDef[] = [
       if (target.id === ctx.botId) return { output: 'That is you.' };
       if (target.kind === 'room') return { output: `"${target.name}" is a group chat; use post_to_group instead.` };
       if (ctx.depth >= 3) return { output: 'Too many hops between bots; answer the user directly instead.' };
-      ctx.enqueueBotMessage(ctx.botId, target.id, String(a.message), ctx.depth + 1);
+      const files = a.media_filenames ?? [];
+      if (!Array.isArray(files) || files.length > 4 || files.some(name => typeof name !== 'string')) throw new Error('Provide up to four media filenames');
+      if (files.length && getBotRow(ctx.botId)?.parent_bot_id !== target.id) throw new Error('Use share_with_bot for other recipients');
+      const attachments = [...new Set<string>(files)].map(name => saveMediaAttachment(target.id, name, readArtifact(ctx.botId, name)));
+      const text = attachments.length
+        ? `${a.message}\nLibrary media available: ${attachments.map(file => file.name).join(', ')}.`
+        : String(a.message);
+      ctx.enqueueBotMessage(ctx.botId, target.id, text, ctx.depth + 1, attachments);
       return { output: `Sent to ${target.name}. Their reply will come back to you as a message.`, summary: `Messaged ${target.name}` };
     },
   },
@@ -832,8 +1018,11 @@ export const TOOLS: ToolDef[] = [
 
 export const toolMap = new Map(TOOLS.map((t) => [t.name, t]));
 
-export function functionSchemas() {
-  return TOOLS.map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters }));
+export function functionSchemas(botId?: string) {
+  const bot = botId ? getBotRow(botId) : undefined;
+  const macAllowed = bot?.mac_control !== 0;
+  const avatarAllowed = bot && botId && avatarRendererConfigured({ userId: bot.user_id, botId });
+  return TOOLS.filter((t) => (macAllowed || !t.name.startsWith('mac_')) && (avatarAllowed || !['_avatar_video', 'list_avatar_voices'].some(suffix => t.name.endsWith(suffix)))).map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters }));
 }
 
 // ---------- approvals policy ----------
@@ -844,7 +1033,11 @@ export type Policy = { decision: Decision; key: string; toolkit?: string; title:
 /** Global policy (Settings → Permissions) combined with the Bot's own permission mode (Bot settings → Permissions). */
 export function policyFor(userId: string, toolName: string, args: any, botId?: string): Policy {
   const base = globalPolicyFor(userId, toolName, args);
-  let mode = normalizePermissionMode(botId ? getBotRow(botId)?.permission_mode : undefined);
+  const bot = botId ? getBotRow(botId) : undefined;
+  let mode = normalizePermissionMode(bot?.permission_mode);
+  if (toolName.startsWith('mac_') && bot?.mac_control === 0) {
+    return { ...base, decision: 'block', autoApproved: false, mode };
+  }
   // "Only act when I say so" overrides "Never ask": explicit requests still get the normal risky-action cards.
   if (mode === 'never_ask' && botId && gateOn(botId)) mode = 'ask_risky';
   const applied = applyPermissionMode(mode, toolName, base.decision);
@@ -853,9 +1046,16 @@ export function policyFor(userId: string, toolName: string, args: any, botId?: s
 
 function globalPolicyFor(userId: string, toolName: string, args: any): { decision: Decision; key: string; toolkit?: string; title: string } {
   if (toolMap.has(toolName)) {
-    const sensitive = ['shell', 'open_browser', 'computer_click', 'computer_type', 'computer_key', 'computer_drag', 'mac_click', 'mac_type', 'mac_key', 'mac_files_write', 'mac_shell', 'mac_open_app', 'mac_open_browser', 'create_bot', 'create_subagent', 'delete_subagent', 'send_email', 'share_with_bot', 'create_calendar_event', 'connect_ai_account_with_secret', 'github_write'];
-    const saved = db.prepare('SELECT mode FROM policies WHERE user_id=? AND tool=?').get(userId, toolName) as any;
-    const mode = saved?.mode ?? (sensitive.includes(toolName) ? 'needs_approval' : 'always_allow');
+    const sensitive = ['shell', 'open_browser', 'computer_click', 'computer_type', 'computer_key', 'computer_drag', 'mac_click', 'mac_type', 'mac_key', 'mac_files_write', 'mac_shell', 'mac_open_app', 'mac_open_browser', 'create_bot', 'create_subagent', 'delete_subagent', 'send_email', 'share_with_bot', 'create_calendar_event', 'connect_ai_account_with_secret', 'github_write', 'render_avatar_video'];
+    const equivalent = ({
+      mac_background_click: 'mac_click',
+      mac_background_type: 'mac_type',
+      mac_background_launch: 'mac_open_app',
+      mac_background_quit: 'mac_open_app',
+    } as Record<string, string>)[toolName] ?? toolName;
+    const query = db.prepare('SELECT mode FROM policies WHERE user_id=? AND tool=?');
+    const saved = (query.get(userId, toolName) ?? (equivalent !== toolName ? query.get(userId, equivalent) : undefined)) as {mode: string} | undefined;
+    const mode = saved?.mode ?? (sensitive.includes(equivalent) ? 'needs_approval' : 'always_allow');
     return { decision: mode === 'blocked' ? 'block' : mode === 'needs_approval' ? 'ask' : 'allow', key: toolName, title: activityFor(toolName).label.toLowerCase() };
   }
   const slugs = innerToolSlugs(toolName, args);

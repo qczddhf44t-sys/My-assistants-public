@@ -59,6 +59,7 @@ export function toBot(r: any): Bot {
     conversationMemoryInherited: memBackends.conversationMemoryInherited,
     permissionMode: normalizePermissionMode(r.permission_mode),
     actionGate: r.action_gate !== 0,
+    macControl: r.mac_control !== 0,
     resolvedLlm: (() => {
       const inherited = !r.llm_account_id && !String(r.llm_provider ?? '').trim() && !String(r.llm_task ?? '').trim();
       try {

@@ -17,6 +17,7 @@ export function isPermissionMode(v: unknown): v is PermissionMode {
  */
 export const READ_ONLY_TOOLS = new Set([
   'agenda', 'read_email', 'search_email', 'search_web', 'read_web', 'interpret_social_media', 'computer_screenshot', 'mac_status', 'mac_files_list', 'mac_files_read', 'mac_screenshot', 'mac_active_context', 'mac_screen_ocr',
+  'mac_background_windows', 'mac_background_snapshot',
   'github_list_repos', 'github_read_file', 'github_search_code', 'github_issues_prs', 'github_recent_commits',
   'list_files', 'read_file', 'recall', 'list_reminders', 'list_event_triggers', 'list_routines',
   'list_tasks', 'list_subagents', 'ask_user', 'stay_silent', 'request_app_connection',

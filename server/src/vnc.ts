@@ -1,5 +1,5 @@
 import { env } from './env.js';
-import { beginTakeover, endTakeover } from './takeover.js';
+import { beginTakeover, endTakeover, registerClipboardSession } from './takeover.js';
 import { controlJob } from './agent/loop.js';
 import { activeJob } from './jobs.js';
 import { getLive } from './store.js';
@@ -145,16 +145,17 @@ export function attachVncRelay(server: Server) {
       for (const b of bots) { const j=activeJob(b.id); if (j && !['paused','waiting_input'].includes(j.state)) controlJob(j.id,'pause'); }
       if (bots.some(b => getLive(b.id).isRunning)) {socket.write('HTTP/1.1 409 Conflict\r\n\r\n');socket.destroy();return;}
     }
-    wss.handleUpgrade(req, socket, head, (client) => relay(client, user.id, bot.id, mode));
+    wss.handleUpgrade(req, socket, head, (client) => relay(client, user.id, bot.id, mode, url.searchParams.get('clipboard') ?? ''));
   });
 }
 
-async function relay(client: WebSocket, userId: string, botId: string, mode: 'watch' | 'control') {
+async function relay(client: WebSocket, userId: string, botId: string, mode: 'watch' | 'control', clipboardId: string) {
   if (mode === 'control') beginTakeover(userId);
   const fromClient = new ByteQueue();
   const fromUp = new ByteQueue();
   let upstream: WebSocket | null = null;
   let piping = false;
+  let closeClipboard: (() => void) | undefined;
   const filter = new WatchFilter();
   const closeAll = (code = 1000, reason = '') => {
     try { client.close(code, reason.slice(0, 120)); } catch { /* */ }
@@ -167,7 +168,7 @@ async function relay(client: WebSocket, userId: string, botId: string, mode: 'wa
     const fwd = mode === 'watch' ? filter.feed(Buffer.from(data)) : Buffer.from(data);
     if (fwd.length && upstream?.readyState === WebSocket.OPEN) upstream.send(fwd);
   });
-  client.on('close', () => { if (mode === 'control') endTakeover(userId); viewerClosed(userId); fromClient.close(new Error('client closed')); try { upstream?.close(); } catch { /* */ } });
+  client.on('close', () => { closeClipboard?.(); if (mode === 'control') endTakeover(userId); viewerClosed(userId); fromClient.close(new Error('client closed')); try { upstream?.close(); } catch { /* */ } });
   viewerOpened(userId); // keeps the computer awake while someone is watching (see idle.ts)
 
   try {
@@ -187,6 +188,9 @@ async function relay(client: WebSocket, userId: string, botId: string, mode: 'wa
     await browserHandshake(fromClient, (b) => client.send(b), serverInit);
     // Flush anything that arrived during the handshake, then switch to piping.
     piping = true;
+    if (env.computerProvider === 'self-hosted' && mode === 'control' && client.readyState === WebSocket.OPEN) {
+      closeClipboard = registerClipboardSession(clipboardId, userId, botId, screenId);
+    }
     const leftoverUp = fromUp.takeAll();
     if (leftoverUp.length) client.send(leftoverUp);
     const leftoverClient = fromClient.takeAll();

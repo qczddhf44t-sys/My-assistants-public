@@ -20,7 +20,10 @@ export const PRIMARY_SCREEN = { width: 1920, height: 1080 };
 export function screenSize(c: ComputerState | null, botId: string, primary = false): { width: number; height: number } {
   const s = c?.screens?.find((x) => x.botId === botId);
   const ok = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0;
-  return s && ok(s.width) && ok(s.height) ? { width: s.width, height: s.height } : primary ? PRIMARY_SCREEN : DEFAULT_SCREEN;
+  if (s && ok(s.width) && ok(s.height)) return { width: s.width, height: s.height };
+  const defaultSize = c?.defaultScreenSize;
+  if (defaultSize && ok(defaultSize.width) && ok(defaultSize.height)) return defaultSize;
+  return primary ? PRIMARY_SCREEN : DEFAULT_SCREEN;
 }
 
 /** True when every screen is taken and this bot does not have one. */

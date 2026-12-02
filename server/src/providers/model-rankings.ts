@@ -16,7 +16,7 @@ export const MODEL_TASKS = [
 ] as const;
 
 export type ModelTaskId = (typeof MODEL_TASKS)[number]['id'];
-export type RankEntry = { provider: string; model: string };
+export type RankEntry = { provider: string; model: string; accountId?: string };
 
 export const DEFAULT_RANKINGS: Record<ModelTaskId, RankEntry[]> = {
   coding: [
@@ -99,7 +99,7 @@ export function modelIdsMatch(a: string, b: string, family?: string): boolean {
 }
 
 export function entryKey(entry: RankEntry): string {
-  return `${String(entry.provider || '').toLowerCase()}::${String(entry.model || '')}`;
+  return JSON.stringify([entry.provider.toLowerCase(), entry.model, entry.accountId || '']);
 }
 
 function parseRanks(raw: string | null | undefined, fallback: RankEntry[]): RankEntry[] {
@@ -112,10 +112,12 @@ function parseRanks(raw: string | null | undefined, fallback: RankEntry[]): Rank
       const provider = String(item?.provider || '').toLowerCase().trim();
       const model = String(item?.model || '').trim();
       if (!provider || !model) continue;
-      const key = `${provider}::${model}`;
+      const accountId = typeof item?.accountId === 'string' ? item.accountId.trim() : '';
+      const entry = { provider, model, ...(accountId && { accountId }) };
+      const key = entryKey(entry);
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ provider, model });
+      out.push(entry);
     }
     return out.length ? out : fallback;
   } catch {
@@ -194,6 +196,7 @@ export type RankedCandidate = {
   model: string;
   displayName: string;
   accountId: string;
+  rankAccountId?: string;
   accountLabel: string;
   connected: boolean;
   available: boolean;
@@ -213,7 +216,9 @@ function matchModel(account: AccountLike, model: string) {
 
 /** Bind a rank entry to a live account/model when one exists. */
 export function bindRankEntry(entry: RankEntry, accounts: AccountLike[], usage?: UsageReport | null): RankedCandidate {
+  const scope = entry.accountId ? { rankAccountId: entry.accountId } : {};
   const matches = accountsOfFamily(accounts, entry.provider)
+    .filter((account) => !entry.accountId || account.id === entry.accountId)
     .map((account): RankedCandidate | null => {
       const model = matchModel(account, entry.model);
       if (!model) return null;
@@ -222,6 +227,7 @@ export function bindRankEntry(entry: RankEntry, accounts: AccountLike[], usage?:
       const available = model.available !== false;
       const atLimit = isUsageAtLimit(u);
       const bound: RankedCandidate = {
+        ...scope,
         provider: entry.provider,
         model: model.id,
         displayName: model.displayName || model.id,
@@ -242,6 +248,7 @@ export function bindRankEntry(entry: RankEntry, accounts: AccountLike[], usage?:
   if (usable) return usable;
   if (matches[0]) return matches[0];
   return {
+    ...scope,
     provider: entry.provider,
     model: entry.model,
     displayName: entry.model,
@@ -262,17 +269,23 @@ function catalogEntries(accounts: AccountLike[]): RankEntry[] {
     const provider = accountFamily(account);
     for (const model of account.models || []) {
       if (!model.id || isNonChatModel(model.id) || model.available === false) continue;
-      const key = `${provider}::${model.id}`;
+      const entry = { provider, model: model.id, accountId: account.id };
+      const key = entryKey(entry);
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ provider, model: model.id });
+      out.push(entry);
     }
   }
   return out;
 }
 
 export function entryInRanks(entry: RankEntry, ranks: RankEntry[], familyHint?: string): boolean {
-  return ranks.some((r) => r.provider === entry.provider && modelIdsMatch(r.model, entry.model, familyHint || entry.provider));
+  return ranks.some((r) => matchesRank(entry, r, familyHint));
+}
+
+function matchesRank(entry: RankEntry, rank: RankEntry, familyHint?: string): boolean {
+  return rank.provider === entry.provider && (!rank.accountId || rank.accountId === entry.accountId)
+    && modelIdsMatch(rank.model, entry.model, familyHint || entry.provider);
 }
 
 /** Ranked models first, then any other connected chat models at the bottom. */
@@ -290,7 +303,7 @@ export function tagsForEntry(entry: RankEntry, all: Record<ModelTaskId, RankEntr
   const tags: ModelTag[] = [];
   for (const task of MODEL_TASKS) {
     const ranks = all[task.id] || [];
-    const index = ranks.findIndex((r) => r.provider === entry.provider && modelIdsMatch(r.model, entry.model, entry.provider));
+    const index = ranks.findIndex((r) => matchesRank(entry, r));
     if (index >= 0) tags.push({ task: task.id, label: task.label, short: task.short, rank: index + 1 });
   }
   tags.sort((a, b) => a.rank - b.rank || a.task.localeCompare(b.task));
@@ -312,20 +325,23 @@ export function resolveForTask(
   const ranks = getTaskRanks(userId, task);
   const { unranked } = ranksWithUnranked(ranks, accounts);
   const ordered = [...ranks, ...unranked];
+  const skip = opts?.skip;
   for (const entry of ordered) {
-    const bound = bindRankEntry(entry, accounts, opts?.usage);
+    const eligibleAccounts = skip?.accountId && modelIdsMatch(entry.model, skip.model || entry.model, entry.provider)
+      ? accounts.filter((account) => account.id !== skip.accountId)
+      : accounts;
+    const bound = bindRankEntry(entry, eligibleAccounts, opts?.usage);
     if (!bound.usable) continue;
-    if (opts?.skip && opts.skip.accountId && bound.accountId === opts.skip.accountId && modelIdsMatch(bound.model, opts.skip.model || bound.model, bound.provider)) continue;
     return bound;
   }
   return null;
 }
 
-export function inferTaskForModel(userId: string, provider: string, model: string): ModelTaskId {
+export function inferTaskForModel(userId: string, provider: string, model: string, accountId?: string): ModelTaskId {
   const all = getAllTaskRanks(userId);
   let best: { task: ModelTaskId; rank: number } | null = null;
   for (const task of MODEL_TASKS) {
-    const index = all[task.id].findIndex((r) => r.provider === provider && modelIdsMatch(r.model, model, provider));
+    const index = all[task.id].findIndex((r) => matchesRank({ provider, model, accountId }, r));
     if (index >= 0 && (!best || index < best.rank)) best = { task: task.id, rank: index };
   }
   return best?.task ?? 'chat';
@@ -337,7 +353,7 @@ export function nextRankedModel(
   opts?: { task?: ModelTaskId | ''; accounts?: AccountLike[]; usage?: UsageReport | null },
 ): RankedCandidate | null {
   const family = String(current.family || '').toLowerCase();
-  const task = (opts?.task && isModelTaskId(opts.task) ? opts.task : inferTaskForModel(userId, family, current.model));
+  const task = (opts?.task && isModelTaskId(opts.task) ? opts.task : inferTaskForModel(userId, family, current.model, current.accountId));
   return resolveForTask(userId, task, { accounts: opts?.accounts, usage: opts?.usage, skip: { accountId: current.accountId, model: current.model } });
 }
 
@@ -354,9 +370,12 @@ export function fallbackNotice(previous: string, next: string, kind: 'limit' | '
     : `Switched to ${next}: ${previous} is unavailable`;
 }
 
-export function isFallbackableError(error: unknown): { ok: boolean; kind: 'limit' | 'unavailable' } {
+export function isFallbackableError(error: unknown, allowLoginFallback = false): { ok: boolean; kind: 'limit' | 'unavailable' } {
   const code = error && typeof error === 'object' ? String((error as { code?: string }).code || '') : '';
   const text = String((error as Error)?.message ?? error ?? '');
+  if (code === 'login_required' || /\b(?:token_revoked|token_expired|invalid_grant|401 Unauthorized)\b/i.test(text)) {
+    return { ok: allowLoginFallback, kind: 'unavailable' };
+  }
   if (code === 'usage_limit' || /usage.?limit|rate.?limit|quota|credits?|free allowance|resource.?exhausted/i.test(text)) {
     return { ok: true, kind: 'limit' };
   }
@@ -374,7 +393,7 @@ export type RankingsPayload = {
     ranks: RankedCandidate[];
     unranked: RankedCandidate[];
   }[];
-  tags: { provider: string; model: string; tags: ModelTag[] }[];
+  tags: (RankEntry & { tags: ModelTag[] })[];
 };
 
 export function rankingsPayload(userId: string, accounts: AccountLike[], usage?: UsageReport | null): RankingsPayload {
@@ -389,19 +408,21 @@ export function rankingsPayload(userId: string, accounts: AccountLike[], usage?:
       unranked: unranked.map((entry) => bindRankEntry(entry, accounts, usage)),
     };
   });
-  const tagMap = new Map<string, { provider: string; model: string; tags: ModelTag[] }>();
+  const tagMap = new Map<string, RankingsPayload['tags'][number]>();
   for (const task of tasks) {
     for (const row of [...task.ranks, ...task.unranked]) {
-      const key = `${row.provider}::${row.model}`;
-      if (!tagMap.has(key)) tagMap.set(key, { provider: row.provider, model: row.model, tags: tagsForEntry({ provider: row.provider, model: row.model }, all) });
+      const entry = { provider: row.provider, model: row.model, ...(row.rankAccountId && { accountId: row.rankAccountId }) };
+      const key = entryKey(entry);
+      if (!tagMap.has(key)) tagMap.set(key, { ...entry, tags: tagsForEntry(entry, all) });
     }
   }
   return { tasks, tags: [...tagMap.values()] };
 }
 
-export function tagsForModel(tags: RankingsPayload['tags'], provider: string, model: string): ModelTag[] {
+export function tagsForModel(tags: RankingsPayload['tags'], provider: string, model: string, accountId?: string): ModelTag[] {
   const family = String(provider || '').toLowerCase();
-  const found = tags.find((t) => t.provider === family && modelIdsMatch(t.model, model, family));
+  const matches = tags.filter((t) => t.provider === family && modelIdsMatch(t.model, model, family));
+  const found = matches.find((t) => t.accountId === accountId) ?? matches.find((t) => !t.accountId);
   return found?.tags ?? [];
 }
 

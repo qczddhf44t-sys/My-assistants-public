@@ -47,8 +47,24 @@ function Shell() {
       s.set({ connectionsVersion: s.connectionsVersion + 1 });
       if (s.selectedBotId) s.loadRows(s.selectedBotId).catch(() => {});
     };
+    const onNativeReply = (e: Event) => {
+      const botId = (e as CustomEvent<{ botId?: string }>).detail?.botId;
+      const s = useStore.getState();
+      s.loadBots().catch(() => {});
+      if (botId) s.loadRows(botId).catch(() => {});
+      else if (s.selectedBotId) s.loadRows(s.selectedBotId).catch(() => {});
+    };
+    (window as unknown as { __assistantSelectBot?: (id: string) => void }).__assistantSelectBot = (id: string) => {
+      useConfigUI.getState().setView('chat');
+      useStore.getState().selectBot(id);
+    };
     window.addEventListener('message', onMsg);
-    return () => { stop(); window.removeEventListener('message', onMsg); };
+    window.addEventListener('assistant-native-reply-sent', onNativeReply);
+    return () => {
+      stop();
+      window.removeEventListener('message', onMsg);
+      window.removeEventListener('assistant-native-reply-sent', onNativeReply);
+    };
   }, []);
 
   // Global shortcuts: ⌘K search, ⌘B sidebar, ⇧⌘, details, ⌘N new bot.

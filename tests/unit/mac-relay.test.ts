@@ -531,6 +531,7 @@ test('5 & 6. Default-off disabled companion rejection and per-capability permiss
     ['computer/click', { x: 10, y: 10 }],
     ['computer/type', { text: 'hello' }],
     ['computer/key', { key: 36 }],
+    ['computer/background/click', { pid: 1, window_id: 2, x: 10, y: 10 }],
   ] as const) {
     await assert.rejects(
       () => requestMacAction(act, payload),
@@ -607,6 +608,40 @@ test('5 & 6. Default-off disabled companion rejection and per-capability permiss
   assert.equal((await requestMacAction('computer/click', { x: 1, y: 2 })).reached, 'computer/click');
   await assert.rejects(() => requestMacAction('computer/type', { text: 'abc' }), /Permission is disabled: keyboard/);
   await assert.rejects(() => requestMacAction('computer/key', { key: 12 }), /Permission is disabled: keyboard/);
+
+  const target = { pid: 1, window_id: 2 };
+  await updateMacPermissions({ permissions: { screenshot: false } });
+  await assert.rejects(() => requestMacAction('computer/background/state', target), /Permission is disabled: screenshot/);
+  await updateMacPermissions({ permissions: { screenshot: true, input: true, mouse: false, keyboard: true } });
+  assert.equal((await requestMacAction('computer/background/windows', { app: 'TextEdit' })).reached, 'computer/background/windows');
+  await assert.rejects(() => requestMacAction('computer/background/launch', { app: 'TextEdit' }), /Enable app launching/);
+  await assert.rejects(() => requestMacAction('computer/background/quit', { app: 'TextEdit' }), /Enable app launching/);
+  await updateMacPermissions({ permissions: { apps: true } });
+  assert.equal((await requestMacAction('computer/background/launch', { app: 'com.apple.TextEdit' })).reached, 'computer/background/launch');
+  assert.equal((await requestMacAction('computer/background/quit', { app: 'com.apple.TextEdit' })).reached, 'computer/background/quit');
+  await assert.rejects(
+    () => requestMacAction('computer/background/launch', { app: '/tmp/Unexpected.app' }),
+    /installed Mac app name or bundle ID/,
+  );
+  await assert.rejects(
+    () => requestMacAction('computer/background/quit', { app: '/tmp/Unexpected.app' }),
+    /installed Mac app name or bundle ID/,
+  );
+  await assert.rejects(
+    () => requestMacAction('computer/background/type', { ...target, x: 10, y: 10, text: 'draft' }),
+    /required mouse or keyboard input/,
+  );
+  assert.equal((await requestMacAction('computer/background/type', {
+    ...target, element_token: 's00000001:2', text: 'draft',
+  })).reached, 'computer/background/type');
+  await assert.rejects(
+    () => requestMacAction('computer/background/click', { pid: 1, x: 10, y: 10 }),
+    /exact Mac process and window ID/,
+  );
+  await assert.rejects(
+    () => requestMacAction('computer/background/click', { ...target, element_token: 's00000001:2', x: 10, y: 10 }),
+    /either an element token or both screenshot coordinates/,
+  );
 
   conn.ws.close();
   await new Promise((r) => setTimeout(r, 20));

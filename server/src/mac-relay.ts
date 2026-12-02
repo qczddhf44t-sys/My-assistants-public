@@ -190,6 +190,12 @@ const SUPPORTED_ACTIONS = new Set([
   'computer/click',
   'computer/type',
   'computer/key',
+  'computer/background/windows',
+  'computer/background/launch',
+  'computer/background/quit',
+  'computer/background/state',
+  'computer/background/click',
+  'computer/background/type',
 ]);
 
 export class MacRelayError extends Error {
@@ -205,6 +211,10 @@ export class MacRelayError extends Error {
 
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function integerInRange(value: unknown, minimum: number, maximum: number): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= minimum && value <= maximum;
 }
 
 function normalizePairingCode(code: string): string {
@@ -546,12 +556,45 @@ export function validateActionPayload(action: string, rawBody: unknown): { ok: t
       }
       return { ok: true, body: { key: body.key } };
     }
+    case 'computer/background/launch':
+    case 'computer/background/quit':
+    case 'computer/background/windows': {
+      const app = typeof body.app === 'string' ? body.app.trim() : '';
+      if (!app || app.includes('\0') || Buffer.byteLength(app, 'utf8') > 240) {
+        return { ok: false, error: 'A Mac app name or bundle ID is required' };
+      }
+      if ((action === 'computer/background/launch' || action === 'computer/background/quit') && (app.startsWith('-') || /[\x00-\x1f\x7f/\\]/.test(app))) {
+        return { ok: false, error: 'Provide an installed Mac app name or bundle ID' };
+      }
+      return { ok: true, body: { app } };
+    }
+    case 'computer/background/state':
+    case 'computer/background/click':
+    case 'computer/background/type': {
+      if (!integerInRange(body.pid, 1, 0x7fffffff) || !integerInRange(body.window_id, 1, 0xffffffff)) {
+        return { ok: false, error: 'An exact Mac process and window ID are required' };
+      }
+      const target = { pid: body.pid, window_id: body.window_id };
+      if (action === 'computer/background/state') return { ok: true, body: target };
+      const { element_token, x, y, text } = body;
+      const hasToken = typeof element_token === 'string' && /^s[0-9a-f]{8}:[0-9]{1,8}$/.test(element_token);
+      const hasCoordinates = integerInRange(x, 0, 20_000) && integerInRange(y, 0, 20_000);
+      if (hasToken ? x !== undefined || y !== undefined : element_token !== undefined || !hasCoordinates) {
+        return { ok: false, error: 'Provide either an element token or both screenshot coordinates' };
+      }
+      const position = hasToken ? { element_token } : { x, y };
+      if (action === 'computer/background/click') return { ok: true, body: { ...target, ...position } };
+      if (typeof text !== 'string' || !text.length || Buffer.byteLength(text, 'utf8') > 4000) {
+        return { ok: false, error: 'Text is missing or exceeds 4000 bytes' };
+      }
+      return { ok: true, body: { ...target, ...position, text } };
+    }
     default:
       return { ok: false, error: `Unsupported Mac action: ${action}` };
   }
 }
 
-function checkActionCapability(action: string, permissions: MacPermissions): { ok: true } | { ok: false; error: string } {
+function checkActionCapability(action: string, permissions: MacPermissions, body: Record<string, any>): { ok: true } | { ok: false; error: string } {
   switch (action) {
     case 'status':
     case 'control':
@@ -567,12 +610,27 @@ function checkActionCapability(action: string, permissions: MacPermissions): { o
       return permissions.shell ? { ok: true } : { ok: false, error: 'Permission is disabled: shell' };
     case 'apps/open':
       return permissions.apps ? { ok: true } : { ok: false, error: 'Permission is disabled: apps' };
+    case 'computer/background/launch':
+    case 'computer/background/quit':
+      return permissions.apps && permissions.screenshot
+        ? { ok: true } : { ok: false, error: 'Enable app launching and screen viewing in Mac access' };
     case 'browser/open':
       return permissions.browser ? { ok: true } : { ok: false, error: 'Permission is disabled: browser' };
     case 'computer/screenshot':
     case 'computer/context':
     case 'computer/ocr':
+    case 'computer/background/windows':
+    case 'computer/background/state':
       return permissions.screenshot ? { ok: true } : { ok: false, error: 'Permission is disabled: screenshot (computer)' };
+    case 'computer/background/click':
+    case 'computer/background/type': {
+      const mouseNeeded = action === 'computer/background/click' || body.x !== undefined;
+      const keyboardNeeded = action === 'computer/background/type';
+      if (!permissions.screenshot || !permissions.input || (mouseNeeded && !permissions.mouse) || (keyboardNeeded && !permissions.keyboard)) {
+        return { ok: false, error: 'Enable screen viewing and the required mouse or keyboard input in Mac access' };
+      }
+      return { ok: true };
+    }
     case 'computer/click':
       if (!permissions.input || !permissions.mouse) {
         return { ok: false, error: 'Permission is disabled: mouse / computer.input' };
@@ -983,6 +1041,7 @@ export async function requestMacAction(
       return {
         ...base,
         tcc: remote?.tcc ?? base.tcc,
+        cuaDriverInstalled: remote?.cuaDriverInstalled === true,
         roots: base.roots.length ? base.roots : (Array.isArray(remote?.roots) ? remote.roots : []),
       };
     } catch {
@@ -999,7 +1058,7 @@ export async function requestMacAction(
     throw new MacRelayError('Mac companion is disabled.', 423, 'companion_disabled');
   }
   const permissions = parseDevicePermissions(device);
-  const capCheck = checkActionCapability(action, permissions);
+  const capCheck = checkActionCapability(action, permissions, validated.body);
   if (!capCheck.ok) {
     throw new MacRelayError(capCheck.error, 403, 'permission_disabled');
   }

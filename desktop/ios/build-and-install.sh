@@ -5,13 +5,14 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$ROOT/../.." && pwd)
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
-TEAM=${DEVELOPMENT_TEAM:-3A45F9J45K}
+TEAM=${DEVELOPMENT_TEAM:-YOUR_TEAM_ID}
 DERIVED=${DERIVED_DATA:-"$ROOT/DerivedData"}
 # Purge cached personal-team profiles for My Assistants when less than 6 days remain
 # so xcodebuild -allowProvisioningUpdates actually mints a fresh 7-day profile from Apple
 # instead of reusing an about-to-expire cached profile.
 PROFILE_REFRESH_MIN_REMAINING_SEC=${PROFILE_REFRESH_MIN_REMAINING_SEC:-518400}
 INSTALL_WATCH=${INSTALL_WATCH:-1}
+LAUNCH_APP=${LAUNCH_APP:-0}
 
 if [[ ! -d "$DEVELOPER_DIR" ]]; then
   echo "Full Xcode is not installed at $DEVELOPER_DIR." >&2
@@ -143,11 +144,19 @@ IOS_EXPIRY=$(profile_expiry_epoch "$APP/embedded.mobileprovision")
 echo "Installing ${APP} (profile expires epoch=${IOS_EXPIRY})..."
 xcrun devicectl device install app --device "$DEVICE_ID" "$APP"
 mkdir -p "$REPO/.local"
+date +%s > "$REPO/.local/ios-last-installed-at"
 if [[ "$IOS_EXPIRY" -gt 0 ]]; then
   printf '%s\n' "$IOS_EXPIRY" > "$REPO/.local/ios-profile-expires-at"
 fi
-echo "Launching..."
-xcrun devicectl device process launch --device "$DEVICE_ID" com.example.myassistant || true
+IOS_HASH=$(git -C "$REPO" ls-files -c -o --exclude-standard -z -- desktop/ios/MyAssistant desktop/ios/MyAssistant.xcodeproj desktop/shared 2>/dev/null |
+  xargs -0 shasum -a 256 2>/dev/null | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1 || echo "")
+if [[ -n "$IOS_HASH" ]]; then
+  printf '%s\n' "$IOS_HASH" > "$REPO/.local/ios-native-release"
+fi
+if [[ "$LAUNCH_APP" == "1" ]]; then
+  echo "Launching..."
+  xcrun devicectl device process launch --device "$DEVICE_ID" com.example.myassistant || true
+fi
 echo "Installed My Assistants on the iPhone."
 
 if [[ "$INSTALL_WATCH" == "0" ]]; then
@@ -176,6 +185,16 @@ if [[ -n "$WATCH_DEVICE_ID" ]]; then
   date +%s > "$REPO/.local/watch-last-installed-at"
   if [[ "$WATCH_EXPIRY" -gt 0 ]]; then
     printf '%s\n' "$WATCH_EXPIRY" > "$REPO/.local/watch-profile-expires-at"
+  fi
+  WATCH_HASH=$(git -C "$REPO" ls-files -c -o --exclude-standard -z -- desktop/ios/MyAssistantWatch 2>/dev/null |
+    xargs -0 shasum -a 256 2>/dev/null | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1 || echo "")
+  if [[ -n "$WATCH_HASH" ]]; then
+    printf '%s\n' "$WATCH_HASH" > "$REPO/.local/watch-native-release"
+  fi
+  ALL_HASH=$(git -C "$REPO" ls-files -c -o --exclude-standard -z -- desktop/ios desktop/shared 2>/dev/null |
+    xargs -0 shasum -a 256 2>/dev/null | LC_ALL=C sort | shasum -a 256 | cut -d ' ' -f 1 || echo "")
+  if [[ -n "$ALL_HASH" ]]; then
+    printf '%s\n' "$ALL_HASH" > "$REPO/.local/assistant-native-release"
   fi
   echo "Installed My Assistants on Apple Watch (profile expires epoch=${WATCH_EXPIRY})."
 else

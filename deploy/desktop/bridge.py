@@ -1,7 +1,9 @@
 """Small authenticated adapter over maintained X11/noVNC utilities; no host mounts or AI credentials."""
-import base64, hmac, io, json, os, pathlib, re, signal, subprocess, threading, time
+import stat
+import base64, hmac, io, json, os, pathlib, re, signal, subprocess, tempfile, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from PIL import Image
+from wallpaper import HEIGHT, WIDTH, render
 TOKEN = os.environ.get('DESKTOP_TOKEN', '')
 if len(TOKEN) < 32:
     raise RuntimeError('DESKTOP_TOKEN must contain at least 32 characters')
@@ -12,13 +14,12 @@ REQUEST = threading.local()
 TOKEN_FILE = pathlib.Path('/run/assistant/tokens')
 TOKEN_FILE.write_text('')
 os.chmod(TOKEN_FILE, 0o600)
-START_PAGE = 'file:///opt/start.html'
-CHROMIUM = ['chromium','--no-sandbox','--no-zygote','--disable-gpu','--ozone-platform=x11','--disable-dev-shm-usage','--no-first-run','--password-store=basic','--start-maximized']
+DEFAULT_THEME = ('My Assistants', '#000000')
 # The websocket service has token authentication and no host-published port.
 subprocess.Popen(['websockify', '--token-plugin', 'TokenFile', '--token-source', str(TOKEN_FILE), '6080'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 def launch_chromium(s, url, screen):
     browser_log=open('/run/assistant/browser-'+screen+'.log','ab')
-    p = subprocess.Popen(['/usr/sbin/runuser','-u','desktop','--',*CHROMIUM,'--user-data-dir='+str(s['workspace'] / 'browser'),url], env=s['env'],cwd=s['workspace'],stdout=browser_log,stderr=subprocess.STDOUT,start_new_session=True)
+    p = subprocess.Popen(['/usr/sbin/runuser','-u','desktop','--','/opt/desktop-browser',url], env=s['env'],cwd=s['workspace'],stdout=browser_log,stderr=subprocess.STDOUT,start_new_session=True)
     browser_log.close()
     s['processes'].append(p)
     return p
@@ -34,23 +35,81 @@ def wait_for_chromium(s, p, seconds=8):
             return True
         time.sleep(.2)
     return chromium_visible(s)
-def decorate_display(s):
-    # Paint the root window after Openbox starts, so an empty session is never solid black.
-    for cmd in (
-        ['xsetroot','-solid','#1e293b','-cursor_name','left_ptr'],
-        ['feh','--no-fehbg','--bg-fill','/opt/wallpaper.png'],
-    ):
+def desktop_theme(args):
+    name, accent = args.get('name'), args.get('accent')
+    if not isinstance(name, str) or not isinstance(accent, str):
+        return None
+    name = ' '.join(name[:160].split())
+    if not name or not re.fullmatch(r'#[0-9a-fA-F]{6}', accent):
+        return None
+    return name, accent
+
+def decorate_display(s, theme):
+    if s.get('theme') == theme:
+        return
+    # feh retains the root pixmap, so the generated image can be discarded after use.
+    with tempfile.NamedTemporaryFile(suffix='.png') as wallpaper:
+        render(*theme).save(wallpaper, format='PNG')
+        wallpaper.flush()
+        os.fchmod(wallpaper.fileno(), 0o644)
         try:
-            p = subprocess.Popen(['/usr/sbin/runuser','-u','desktop','--']+cmd, env=s['env'], cwd=s['workspace'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-            p.wait(timeout=5)
-        except (FileNotFoundError, subprocess.TimeoutExpired, ProcessLookupError):
-            pass
-def ensure(screen):
+            result = subprocess.run(
+                ['/usr/sbin/runuser','-u','desktop','--','feh','--no-fehbg','--bg-fill',wallpaper.name],
+                env=s['env'], cwd=s['workspace'], capture_output=True, timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        if result.returncode == 0:
+            s['theme'] = theme
+
+def _configure_browser_downloads(workspace, profile):
+    downloads_dir = workspace / 'downloads'
+    library_dir = workspace / 'library'
+    home_downloads = pathlib.Path('/home/desktop/Downloads')
+    for d in (downloads_dir, library_dir, home_downloads):
+        d.mkdir(parents=True, exist_ok=True)
+        os.chown(d, 1000, 1000)
+    default_dir = profile / 'Default'
+    default_dir.mkdir(parents=True, exist_ok=True)
+    os.chown(profile, 1000, 1000)
+    os.chown(default_dir, 1000, 1000)
+    prefs_path = default_dir / 'Preferences'
+    prefs = {}
+    if prefs_path.is_file():
+        try:
+            prefs = json.loads(prefs_path.read_text('utf-8'))
+            if not isinstance(prefs, dict):
+                prefs = {}
+        except Exception:
+            prefs = {}
+    dl = prefs.setdefault('download', {})
+    if isinstance(dl, dict):
+        dl['default_directory'] = str(downloads_dir)
+        dl['prompt_for_download'] = False
+        dl['directory_upgrade'] = True
+    sf = prefs.setdefault('savefile', {})
+    if isinstance(sf, dict):
+        sf['default_directory'] = str(downloads_dir)
+    prof = prefs.setdefault('profile', {})
+    if isinstance(prof, dict):
+        dcs = prof.setdefault('default_content_setting_values', {})
+        if isinstance(dcs, dict):
+            dcs['automatic_downloads'] = 1
+    try:
+        prefs_path.write_text(json.dumps(prefs), encoding='utf-8')
+        os.chown(prefs_path, 1000, 1000)
+    except OSError:
+        pass
+
+def ensure(screen, theme=None):
     if not re.fullmatch(r'((bot|sub)_[A-Za-z0-9_-]+|default)', screen):
         raise ValueError('Invalid desktop session')
     with LOCK:
         if screen in SESSIONS:
-            return SESSIONS[screen]
+            session = SESSIONS[screen]
+            if theme is not None:
+                decorate_display(session, theme)
+            return session
         if len(SESSIONS) >= 4:
             raise ValueError('Maximum four desktops; reset an unused display first')
         index = next(i for i in range(4) if i not in [s['index'] for s in SESSIONS.values()])
@@ -63,18 +122,23 @@ def ensure(screen):
         if profile.exists():
             for lease in profile.glob('Singleton*'):
                 if lease.is_symlink() or lease.is_file(): lease.unlink(missing_ok=True)
-        env = {'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':'/home/desktop','USER':'desktop','DISPLAY':display,'LANG':'C.UTF-8'}
+        _configure_browser_downloads(workspace, profile)
+        env = {'PATH':'/usr/local/bin:/usr/bin:/bin','HOME':'/home/desktop','USER':'desktop','DISPLAY':display,'LANG':'C.UTF-8','ASSISTANT_BROWSER_PROFILE':str(profile)}
         def start(cmd):
             return subprocess.Popen(['/usr/sbin/runuser','-u','desktop','--'] + cmd, env=env, cwd=workspace, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        processes = [start(['Xvfb',display,'-screen','0','1280x800x24','-nolisten','tcp','-ac'])]
+        processes = [start(['Xvfb',display,'-screen','0',f'{WIDTH}x{HEIGHT}x24','-nolisten','tcp','-ac','-noreset'])]
         time.sleep(.5)
+        subprocess.run(
+            ['/usr/sbin/runuser', '-u', 'desktop', '--', 'xrdb', '-nocpp', '-merge'],
+            env=env, input=b'XTerm*VT100.translations: #override \\n Ctrl Shift <Key>V: insert-selection(CLIPBOARD)\n',
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=True,
+        )
         processes += [start(['openbox']), start(['x11vnc','-display',display,'-rfbport',str(port),'-localhost','-nopw','-forever','-shared','-quiet'])]
-        created = {'index':index,'env':env,'workspace':workspace,'processes':processes}
+        created = {'index':index,'env':env,'workspace':workspace,'processes':processes,'paste_lock':threading.Lock()}
+        time.sleep(.3)
+        decorate_display(created, theme or DEFAULT_THEME)
         SESSIONS[screen] = created
         TOKEN_FILE.write_text('\n'.join(f'{TOKEN}-{s}: 127.0.0.1:{5900 + v["index"]}' for s,v in SESSIONS.items()) + '\n')
-    time.sleep(.3)
-    decorate_display(created)
-    wait_for_chromium(created, launch_chromium(created, START_PAGE, screen))
     return created
 def execute(s, argv, timeout=30, stdin=None):
     p = subprocess.Popen(['/usr/sbin/runuser','-u','desktop','--'] + argv, env=s['env'], cwd=s['workspace'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
@@ -89,10 +153,61 @@ def execute(s, argv, timeout=30, stdin=None):
     finally:
         if job: RUNNING.get(job,set()).discard(p)
     return {'success':p.returncode == 0,'output':out.decode('utf-8','replace')[-20000:],'exit_code':p.returncode}
+def _valid_screen(screen):
+    if not isinstance(screen, str) or not re.fullmatch(r'((bot|sub)_[A-Za-z0-9_-]+|default)', screen):
+        raise ValueError('Invalid desktop session')
+    return screen
+
+def _workspace_file(workspace, rel):
+    if not isinstance(rel, str) or not rel or any(part in ('', '.', '..') for part in rel.split('/')) or rel.startswith('/'):
+        raise ValueError('Use a relative path within this bot workspace')
+    ws = workspace.resolve()
+    file = (ws / rel).resolve()
+    if not file.is_relative_to(ws):
+        raise ValueError('Path leaves this workspace')
+    return ws, file
+
+def _stage_file(screen, a):
+    screen = _valid_screen(screen)
+    workspace = pathlib.Path('/data') / screen
+    workspace.mkdir(parents=True, exist_ok=True)
+    os.chown(workspace, 1000, 1000)
+    rel = str(a.get('name', ''))
+    ws, file = _workspace_file(workspace, rel)
+    content = base64.b64decode(a['base64'], validate=True)
+    if len(content) > 25_000_000:
+        raise ValueError('Maximum 25 MB')
+    rel_parts = file.relative_to(ws).parts[:-1]
+    cur = ws
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise ValueError('Symlink directory not allowed')
+        cur.mkdir(exist_ok=True)
+        os.chown(cur, 1000, 1000)
+    if file.is_symlink():
+        raise ValueError('Symlink not allowed')
+    fd, tmp_name = tempfile.mkstemp(dir=str(file.parent), prefix='.stage-')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(content)
+        os.chown(tmp_name, 1000, 1000)
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, file)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+    return {'ok': True, 'path': str(file), 'relative_path': rel, 'size': len(content)}
+
 def action(screen, name, a):
     if name == 'health':
         return {'ok':True, 'architecture':os.uname().machine, 'sessions':len(SESSIONS)}
-    s = ensure(screen)
+    if name == 'stage_file':
+        return _stage_file(screen, a)
+    s = ensure(screen, desktop_theme(a) if name == 'ensure' else None)
     def x(*args): return execute(s,['xdotool', *map(str,args)])
     if name in ('ensure','reset'):
         if name == 'reset':
@@ -106,8 +221,8 @@ def action(screen, name, a):
                     except ProcessLookupError: pass
             with LOCK: SESSIONS.pop(screen, None)
         return {'ok':True}
-    if name in ('read_file','write_file'):
-        rel = str(a.get('path') if name == 'read_file' else a.get('name'))
+    if name in ('read_file','read_media','write_file'):
+        rel = str(a.get('name') if name == 'write_file' else a.get('path', ''))
         if not rel or any(part in ('','.','..') for part in rel.split('/')) or rel.startswith('/'):
             raise ValueError('Use a relative path within this bot workspace')
         file = (s['workspace'] / rel).resolve()
@@ -119,8 +234,36 @@ def action(screen, name, a):
             with file.open('xb') as f: f.write(content)
             os.chown(file,1000,1000)
             return {'ok':True}
-        if not file.is_file() or file.stat().st_size>5000000: raise ValueError('Select a regular file of at most 5 MB')
-        return {'name':file.name,'base64':base64.b64encode(file.read_bytes()).decode()}
+        limit = 50000000 if name == 'read_media' else 5000000
+        if name == 'read_media' and not file.is_file():
+            home_dl = pathlib.Path('/home/desktop/Downloads').resolve()
+            candidate = (home_dl / pathlib.Path(rel).name).resolve()
+            if candidate.is_relative_to(home_dl) and candidate.is_file():
+                file = candidate
+        if not file.is_file() or file.stat().st_size > limit:
+            raise ValueError(f'Select a regular file of at most {limit // 1000000} MB')
+        with open(file, 'rb', opener=lambda filename, flags: os.open(filename, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode): raise ValueError('Select a regular file')
+            content = f.read(limit + 1)
+        if len(content) > limit: raise ValueError('File exceeds the size limit')
+        return {'name':file.name,'base64':base64.b64encode(content).decode()}
+    if name == 'paste':
+        text = a.get('text')
+        if not isinstance(text, str) or not text or '\0' in text or len(text.encode('utf-8')) > 65536:
+            raise ValueError('Paste between 1 byte and 64 KB of plain text')
+        with s['paste_lock']:
+            # Keep xclip as the owner of the X11 selection until the focused app requests it.
+            set_clipboard = subprocess.run(
+                ['/usr/sbin/runuser', '-u', 'desktop', '--', 'xclip', '-selection', 'clipboard', '-in', '-silent'],
+                env=s['env'], cwd=s['workspace'], input=text.encode('utf-8'),
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            )
+            if set_clipboard.returncode:
+                raise ValueError('Could not set the desktop clipboard')
+            shortcut = 'ctrl+shift+v' if a.get('terminal') is True else 'ctrl+v'
+            if x('key', '--clearmodifiers', shortcut)['exit_code']:
+                raise ValueError('Could not send the paste shortcut')
+        return {'ok': True}
     if name == 'screenshot':
         dest = s['workspace'] / '.screen.png'
         execute(s,['scrot','-o',str(dest)])
@@ -155,7 +298,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(401); self.end_headers(); return
         try:
             length=int(self.headers.get('Content-Length',0))
-            if length > 6000000: raise ValueError('Request too large')
+            if length > 36000000: raise ValueError('Request too large')
             b=json.loads(self.rfile.read(length))
             if self.path == '/cancel':
                 for p in list(RUNNING.get(b.get('jobId'),set())):

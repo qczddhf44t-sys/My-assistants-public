@@ -3,8 +3,8 @@ import WebKit
 import WatchConnectivity
 import ObjectiveC
 
-private let appURL = URL(string: "https://203-0-113-10.sslip.io")!
-private let appHost = "203-0-113-10.sslip.io"
+private let appURL = URL(string: "https://YOUR_SERVER_HOST")!
+private let appHost = "YOUR_SERVER_HOST"
 
 private func isAppHost(_ url: URL?) -> Bool {
     guard let host = url?.host else { return false }
@@ -82,6 +82,8 @@ final class AssistantViewController: UIViewController, WKNavigationDelegate, WKU
         config.allowsAirPlayForMediaPlayback = true
         config.userContentController.add(voiceBridge, name: AssistantVoiceBridge.handlerName)
         config.userContentController.addUserScript(AssistantVoiceBridge.userScript)
+        config.userContentController.add(AssistantNotificationBridge.shared, name: AssistantNotificationBridge.handlerName)
+        config.userContentController.addUserScript(AssistantNotificationBridge.userScript)
 
         let webView = WKWebView(frame: view.bounds, configuration: config)
         webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -98,6 +100,7 @@ final class AssistantViewController: UIViewController, WKNavigationDelegate, WKU
         self.webView = webView
         clearInputAssistant(on: webView)
         voiceBridge.attach(to: webView)
+        AssistantNotificationBridge.shared.attach(to: webView, serverURL: appURL)
         loadAssistantSite(in: webView)
         if WCSession.isSupported() {
             WCSession.default.delegate = self
@@ -117,6 +120,7 @@ final class AssistantViewController: UIViewController, WKNavigationDelegate, WKU
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard webView === self.webView else { return }
+        AssistantNotificationBridge.shared.syncCookiesFromWebView()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             self?.flushPendingShortcutAction()
         }

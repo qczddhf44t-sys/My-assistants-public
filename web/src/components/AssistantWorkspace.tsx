@@ -1,5 +1,6 @@
 import { SharedMemoryPanel } from './config/SharedMemoryPanel';
-import { useCallback, useEffect, useState } from 'react';
+import type { LibraryFile, RoutineWithEmailDelivery } from '@shared/types';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
 import { useConfigUI } from '../configStore';
 import { BotAvatarFor } from '../avatar/BotAvatar';
@@ -40,13 +41,28 @@ export function ProviderSettings({ hideModelsLink = false }: { hideModelsLink?: 
 }
 export function AssistantWorkspace() {
   const bots=useStore(s=>s.bots);const [tab,setTab]=useState('Jobs');const [jobs,setJobs]=useState<any[]>([]);const [selected,setSelected]=useState<any>(null);const [error,setError]=useState('');const [instruction,setInstruction]=useState('');const [botId,setBotId]=useState('');const [rows,setRows]=useState<any[]>([]);const [text,setText]=useState('');const [reminders,setReminders]=useState<any[]>([]);const [schedule,setSchedule]=useState('0 9 * * 1-5');const [name,setName]=useState('');const [daily,setDaily]=useState(false);const [shared,setShared]=useState('');
+  const [routineLists, setRoutineLists] = useState<Record<string, { requestId: number; routines: RoutineWithEmailDelivery[] }>>({});
+  const routineRequestId = useRef(0);
   const currentBot=botId || bots[0]?.id;
+  const routines = currentBot ? routineLists[currentBot]?.routines ?? [] : [];
   const load=useCallback(async()=>{
     if(tab==='Jobs')setJobs((await assistantRequest('/jobs')).jobs);
     if(tab==='Notifications')setRows((await assistantRequest('/notifications')).notifications);
     if(tab==='Memory' && currentBot){const a=await assistantRequest(`/bots/${currentBot}/memories`);setRows(a.memories);}
     if(tab==='Files' && currentBot)setRows((await assistantRequest(`/bots/${currentBot}/artifacts`)).files);
-    if(tab==='Schedules' && currentBot){const [a,b,c]=await Promise.all([assistantRequest(`/bots/${currentBot}/routines`),assistantRequest('/daily-summary'),assistantRequest('/reminders')]);setRows(a.routines);setDaily(b.summary.enabled);setReminders(c.reminders);}
+    if (tab === 'Schedules' && currentBot) {
+      const requestId = ++routineRequestId.current;
+      const [list, dailyBrief, upcoming] = await Promise.all([
+        assistantRequest(`/bots/${currentBot}/routines`),
+        assistantRequest('/daily-summary'),
+        assistantRequest('/reminders'),
+      ]);
+      setRoutineLists(previous => (previous[currentBot]?.requestId ?? 0) > requestId
+        ? previous
+        : { ...previous, [currentBot]: { requestId, routines: list.routines } });
+      setDaily(dailyBrief.summary.enabled);
+      setReminders(upcoming.reminders);
+    }
   },[tab,currentBot]);
   useEffect(()=>{setRows([]);setSelected(null);void load().catch(e=>setError(e.message));const t=setInterval(()=>void load().catch(()=>{}),3000);return()=>clearInterval(t);},[load]);
   const act=async(fn:()=>Promise<unknown>)=>{setError('');try{await fn();await load();}catch(e){setError((e as Error).message);}};
@@ -61,9 +77,131 @@ export function AssistantWorkspace() {
       {selected && <section className="assistant-card job-inspector"><button className="link-btn" onClick={()=>setSelected(null)}>Close details</button><h2>{selected.job.title}</h2><p>New instructions are delivered at the next safe point. Completed external actions cannot automatically be undone.</p>{!ended(selected.job.state) && <form className="workspace-form" onSubmit={e=>{e.preventDefault();void act(async()=>{await assistantRequest(`/jobs/${selected.job.id}/instructions`,'POST',{text:instruction});setInstruction('');await details(selected.job.id);});}}><textarea aria-label="Additional job instruction" placeholder="Add or change instructions…" value={instruction} onChange={e=>setInstruction(e.target.value)}/><button className="btn btn--primary" disabled={!instruction.trim()}>Save instruction</button></form>}{selected.instructions.map((i:any)=><p key={i.id}>↳ {i.text}</p>)}<h3>Recent actions</h3>{selected.actions.length?selected.actions.map((a:any)=><div className="action-line" key={a.id}><strong>{a.tool}</strong><span>{a.status}</span><small>{formatDate(a.started_at)}</small><pre>{a.arguments}</pre></div>):<p>No actions recorded.</p>}</section>}</>}
     {tab==='Files' && <section className="assistant-card"><h2>Results library</h2>{shared?<p className="muted" role="status">{shared}</p>:null}{rows.length?rows.map(f=><div className="file-link" key={f.name}><a href={`/api/bots/${currentBot}/artifacts/${encodeURIComponent(f.name)}`} download><span>↧ {f.name}</span><span className="muted">{f.size.toLocaleString()} bytes · {formatDate(f.modifiedAt)}</span></a><button className="btn btn--secondary" onClick={()=>void act(async()=>{const result=await assistantRequest(`/bots/${currentBot}/artifacts/${encodeURIComponent(f.name)}/share`,'POST');await navigator.clipboard.writeText(result.url);setShared('Private link copied. It expires in 7 days.');})}>Share</button></div>):<p>Reports and files saved by this bot will appear here.</p>}</section>}
     {tab==='Memory' && <><section className="assistant-card"><h2>What I know about you</h2><p>Private facts and preferences for this bot. Never save a password or access key.</p><form className="workspace-form" onSubmit={e=>{e.preventDefault();void act(async()=>{await assistantRequest(`/bots/${currentBot}/memories`,'POST',{text});setText('');});}}><textarea aria-label="New private memory" placeholder="A preference to remember…" value={text} onChange={e=>setText(e.target.value)}/><button className="btn btn--primary" disabled={!text.trim()}>Add</button></form>{rows.map(m=><MemoryEditor key={m.id} memory={m} save={t=>act(()=>assistantRequest(`/memories/${m.id}`,'PATCH',{text:t}))} remove={()=>act(()=>assistantRequest(`/memories/${m.id}`,'DELETE'))}/>)}</section><SharedMemoryPanel /></>}
-    {tab==='Schedules' && <><section className="assistant-card"><h2>Upcoming reminders</h2><p className="muted">Say “remind me in 10 minutes” or “tomorrow at 9 AM” in the chat.</p>{reminders.length?reminders.map(r=><div className="schedule-row" key={r.id}><h3>{r.message}</h3><p>{formatDate(r.run_at)} · {bots.find(b=>b.id===r.bot_id)?.name}</p><button onClick={()=>void act(()=>assistantRequest(`/reminders/${r.id}`,'DELETE'))}>Cancel</button></div>):<p>No upcoming reminders.</p>}</section><section className="assistant-card"><h2>Routines · Paris time</h2><p>A routine runs a task automatically at the time you pick. You can also just ask for one in the chat.</p><form className="workspace-form" onSubmit={e=>{e.preventDefault();void act(async()=>{await assistantRequest(`/bots/${currentBot}/routines`,'POST',{name,prompt:text,schedule});setName('');setText('');});}}><input aria-label="Routine name" placeholder="Routine name" value={name} onChange={e=>setName(e.target.value)}/><textarea aria-label="Routine instructions" placeholder="What should the assistant do?" value={text} onChange={e=>setText(e.target.value)}/><details className="advanced-settings"><summary>Advanced schedule</summary><label className="workspace-field">Schedule expression<input aria-label="Schedule expression" value={schedule} onChange={e=>setSchedule(e.target.value)} placeholder="0 9 * * 1-5"/><small>Example: 0 9 * * 1-5 = Monday to Friday at 9 AM.</small></label></details><button className="btn btn--primary" disabled={!name.trim()||!text.trim()}>Create routine</button></form>{rows.map(r=><ScheduleEditor key={r.id} routine={r} act={act}/>)}</section><section className="assistant-card"><h2>Daily brief</h2><label><input type="checkbox" checked={daily} onChange={e=>void act(()=>assistantRequest('/daily-summary','PUT',{enabled:e.target.checked}))}/> Automatically prepare a brief every morning at 8 AM</label><p className="muted">You can also run it in one click from the home screen.</p></section></>}
+    {tab==='Schedules' && <><section className="assistant-card"><h2>Upcoming reminders</h2><p className="muted">Say “remind me in 10 minutes” or “tomorrow at 9 AM” in the chat.</p>{reminders.length?reminders.map(r=><div className="schedule-row" key={r.id}><h3>{r.message}</h3><p>{formatDate(r.run_at)} · {bots.find(b=>b.id===r.bot_id)?.name}</p><button onClick={()=>void act(()=>assistantRequest(`/reminders/${r.id}`,'DELETE'))}>Cancel</button></div>):<p>No upcoming reminders.</p>}</section><section className="assistant-card"><h2>Routines · Paris time</h2><p>A routine runs a task automatically at the time you pick. You can also just ask for one in the chat.</p><form className="workspace-form" onSubmit={e=>{e.preventDefault();void act(async()=>{await assistantRequest(`/bots/${currentBot}/routines`,'POST',{name,prompt:text,schedule});setName('');setText('');});}}><input aria-label="Routine name" placeholder="Routine name" value={name} onChange={e=>setName(e.target.value)}/><textarea aria-label="Routine instructions" placeholder="What should the assistant do?" value={text} onChange={e=>setText(e.target.value)}/><details className="advanced-settings"><summary>Advanced schedule</summary><label className="workspace-field">Schedule expression<input aria-label="Schedule expression" value={schedule} onChange={e=>setSchedule(e.target.value)} placeholder="0 9 * * 1-5"/><small>Example: 0 9 * * 1-5 = Monday to Friday at 9 AM.</small></label></details><button className="btn btn--primary" disabled={!name.trim()||!text.trim()}>Create routine</button></form>{routines.map(r=><ScheduleEditor key={r.id} routine={r} act={act} refresh={load}/>)}</section><section className="assistant-card"><h2>Daily brief</h2><label><input type="checkbox" checked={daily} onChange={e=>void act(()=>assistantRequest('/daily-summary','PUT',{enabled:e.target.checked}))}/> Automatically prepare a brief every morning at 8 AM</label><p className="muted">You can also run it in one click from the home screen.</p></section></>}
     {tab==='Notifications' && <section className="assistant-card"><h2>Notifications</h2><button className="link-btn" onClick={()=>void act(()=>assistantRequest('/notifications/read','POST'))}>Mark all as read</button><p className="muted">Only completion, failure, approval and necessary input are recorded.</p>{rows.length?rows.map(n=><div className="notification" key={n.id}><span className={n.read?'muted':''}>{n.text}</span><small>{formatDate(n.created_at)}</small><button onClick={()=>{setTab('Jobs');void act(()=>details(n.job_id));}}>Open job</button></div>):<p>No notifications yet.</p>}</section>}
     </div></main>;
 }
 function MemoryEditor({memory,save,remove}:{memory:any;save:(text:string)=>Promise<void>;remove:()=>Promise<void>}) {const [draft,setDraft]=useState(memory.text);return <div className="memory-editor"><textarea aria-label="Saved memory" value={draft} onChange={e=>setDraft(e.target.value)}/><button disabled={!draft.trim()||draft===memory.text} onClick={()=>void save(draft)}>Save changes</button><button onClick={()=>void remove()}>Delete memory</button></div>;}
-function ScheduleEditor({routine:r,act}:{routine:any;act:(fn:()=>Promise<unknown>)=>Promise<void>}){const [editing,setEditing]=useState(false);const [prompt,setPrompt]=useState(r.prompt);const [schedule,setSchedule]=useState(r.schedule);return <div className="schedule-row"><h3>{r.name}</h3><p>{r.description} · {r.enabled?'Enabled':'Disabled'}</p><p>{r.prompt}</p>{editing&&<div className="workspace-form"><textarea aria-label="Edit routine instructions" value={prompt} onChange={e=>setPrompt(e.target.value)}/><input aria-label="Edit routine timing" value={schedule} onChange={e=>setSchedule(e.target.value)}/><button onClick={()=>void act(async()=>{await assistantRequest(`/routines/${r.id}`,'PATCH',{prompt,schedule});setEditing(false);})}>Save changes</button></div>}<div className="job-controls"><button onClick={()=>void act(()=>assistantRequest(`/routines/${r.id}`,'PATCH',{enabled:!r.enabled}))}>{r.enabled?'Disable':'Enable'}</button><button onClick={()=>setEditing(!editing)}>Edit</button><button onClick={()=>void act(()=>assistantRequest(`/routines/${r.id}/run`,'POST'))}>Run now</button></div></div>;}
+function ScheduleEditor({ routine, act, refresh }: {
+  routine: RoutineWithEmailDelivery;
+  act: (fn: () => Promise<unknown>) => Promise<void>;
+  refresh: () => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [prompt, setPrompt] = useState(routine.prompt);
+  const [schedule, setSchedule] = useState(routine.schedule);
+  const path = `/routines/${routine.id}`;
+
+  return <div className="schedule-row">
+    <h3>{routine.name}</h3>
+    <p>{routine.description} · {routine.enabled ? 'Enabled' : 'Disabled'}</p>
+    <p>{routine.prompt}</p>
+    {editing && <form className="workspace-form" onSubmit={event => {
+      event.preventDefault();
+      void act(async () => {
+        await assistantRequest(path, 'PATCH', { prompt, schedule });
+        setEditing(false);
+      });
+    }}>
+      <textarea aria-label="Edit routine instructions" value={prompt} onChange={event => setPrompt(event.target.value)} />
+      <input aria-label="Edit routine timing" value={schedule} onChange={event => setSchedule(event.target.value)} />
+      <button>Save changes</button>
+    </form>}
+    <div className="job-controls">
+      <button onClick={() => void act(() => assistantRequest(path, 'PATCH', { enabled: !routine.enabled }))}>
+        {routine.enabled ? 'Disable' : 'Enable'}
+      </button>
+      <button onClick={() => {
+        if (!editing) {
+          setPrompt(routine.prompt);
+          setSchedule(routine.schedule);
+        }
+        setEditing(!editing);
+      }}>{editing ? 'Cancel edit' : 'Edit'}</button>
+      <button onClick={() => void act(() => assistantRequest(`${path}/run`, 'POST'))}>Run now</button>
+    </div>
+    {!editing && (!routine.schedule.startsWith('event:') || routine.emailDelivery) &&
+      <RoutineEmailDelivery routine={routine} refresh={refresh} />}
+  </div>;
+}
+
+function RoutineEmailDelivery({ routine, refresh }: {
+  routine: RoutineWithEmailDelivery;
+  refresh: () => Promise<void>;
+}) {
+  const [files, setFiles] = useState<string[] | null>(null);
+  const [attachment, setAttachment] = useState('');
+  const [pending, setPending] = useState<'loading' | 'saving' | null>(null);
+  const [error, setError] = useState('');
+  const delivery = routine.emailDelivery;
+  const needsApproval = delivery?.status === 'needs_approval';
+
+  async function pickPdf() {
+    setPending('loading');
+    setError('');
+    try {
+      const { files }: { files: LibraryFile[] } = await assistantRequest(`/bots/${routine.botId}/artifacts`);
+      const pdfs = files.filter(file => file.name.toLowerCase().endsWith('.pdf')).map(file => file.name);
+      const previous = delivery?.attachment ?? '';
+      setAttachment(pdfs.includes(previous) ? previous : '');
+      setFiles(pdfs);
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  async function saveDelivery(attachment: string | null) {
+    setPending('saving');
+    setError('');
+    try {
+      const { prompt, schedule, timezone } = routine;
+      await assistantRequest(`/routines/${routine.id}/email-delivery`, 'PUT', {
+        attachment, reviewed: { prompt, schedule, timezone },
+      });
+      setFiles(null);
+      await refresh();
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return <div className="routine-email-delivery">
+    <h4>Scheduled email delivery</h4>
+    <p role="status" className="routine-email-status">
+      {needsApproval ? 'Needs approval' : delivery ? 'Approved' : 'Off'}
+      {delivery && <> · <span>{delivery.attachment}</span></>}
+    </p>
+    {needsApproval && <p className="muted">Review the current routine before approving delivery again.</p>}
+    {delivery?.status === 'approved' && !routine.enabled && <p className="muted">Delivery resumes when the routine is enabled.</p>}
+    {error && <p className="workspace-error" role="alert">{error}</p>}
+    {files === null ? <div className="job-controls">
+      {!routine.schedule.startsWith('event:') && <button disabled={pending !== null} onClick={() => void pickPdf()}>
+        {pending === 'loading' ? 'Loading PDFs…' : needsApproval ? 'Review approval' : delivery ? 'Change PDF' : 'Set up email delivery'}
+      </button>}
+      {delivery && <button disabled={pending !== null} onClick={() => void saveDelivery(null)}>Turn off email delivery</button>}
+    </div> : <form className="workspace-form" onSubmit={event => {
+      event.preventDefault();
+      if (attachment && !pending) void saveDelivery(attachment);
+    }}>
+      {files.length ? <>
+        <label className="workspace-field">
+          PDF from the assistant’s Library
+          <select value={attachment} onChange={event => setAttachment(event.target.value)} disabled={pending !== null}>
+            <option value="">Choose a PDF</option>
+            {files.map(file => <option key={file} value={file}>{file}</option>)}
+          </select>
+        </label>
+        <p><strong>Schedule:</strong> {routine.description} ({routine.timezone})</p>
+        <p className="muted">Scheduled runs can send eligible new drafts with this PDF attached without asking for each email.</p>
+      </> : <p>Save a PDF to this assistant’s Library to set up email delivery.</p>}
+      <div className="job-controls">
+        {files.length > 0 && <button type="submit" disabled={!attachment || pending !== null}>Approve delivery</button>}
+        <button type="button" disabled={pending !== null} onClick={() => { setFiles(null); setError(''); }}>Cancel</button>
+      </div>
+    </form>}
+  </div>;
+}

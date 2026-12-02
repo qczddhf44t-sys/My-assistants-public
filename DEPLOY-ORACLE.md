@@ -26,13 +26,13 @@ From `~/clone-app` on the Mac, run:
 ./deploy/oracle-deploy.sh
 ```
 
-The script uses the key `~/.ssh/oracle_assistant_rsa`, transfers only the code that's needed, generates the admin password and secrets, builds the containers and checks HTTPS. The password is never shown. It's kept only in `~/.assistant-credentials/admin-credentials.txt` on the Mac (mode `600`) and in the VM's secret `.env` file.
+The script uses the key `~/.ssh/your_ssh_key`, transfers only the code that's needed, generates the admin password and secrets, builds the containers and checks HTTPS. The password is never shown. It's kept only in `~/clone-handoff/admin-credentials.txt` on the Mac (mode `600`) and in the VM's secret `.env` file.
 
 The script also checks that the TCP 80 and 443 rules come before Oracle's `REJECT` rule, then saves the configuration with `netfilter-persistent`. It's safe to rerun: running it again updates the code without replacing existing data or secrets.
 
 ## 4. Open it on Mac and iPhone
 
-1. On the Mac, open `https://203-0-113-10.sslip.io` and use the password kept in the private credentials file.
+1. On the Mac, open `https://YOUR_SERVER_HOST` and use the password kept in the private credentials file.
 2. In **My tasks → Settings**, click **Connect ChatGPT** and sign in on the official page. Never copy a token or password into the chat.
 3. On the iPhone, open the exact same address in Safari, log in, then tap **Share → Add to Home Screen → Add**.
 

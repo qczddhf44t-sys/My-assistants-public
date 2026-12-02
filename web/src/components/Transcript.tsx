@@ -38,7 +38,7 @@ function buildItems(rows: Row[]): Item[] {
       continue;
     }
     if (b.type === 'message') {
-      if (!b.text && !b.streaming) continue;
+      if (!b.text && !b.streaming && !b.attachments?.length) continue;
       const side = b.role === 'user' && (!b.from || b.from.kind === 'voice') ? 'right' : 'left';
       const sender = b.from ? `${b.from.kind}:${b.from.id}` : b.role;
       const lastRow = last?.kind === 'group' ? last.rows[last.rows.length - 1] : null;
@@ -65,7 +65,15 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, ttsVoice, voiceProv
   return (
     <div className={`bubble-wrap is-${side}`}>
       <div className={`bubble is-${side === 'right' ? 'user' : 'agent'}${pos}${b.streaming ? ' is-streaming' : ''}`}>
-        {side === 'right' ? <div className="bubble__plain">{b.text}</div> : <Markdown text={b.text || ' '} />}
+        {side === 'right' ? <div className="bubble__plain">{b.text}</div> : b.text && <Markdown text={b.text} />}
+        {b.attachments?.map((file) => (
+          <figure className="bubble__attachment" key={file.url}>
+            {file.mime.startsWith('image/')
+              ? <img src={`${file.url}?inline=1`} alt={file.name} loading="lazy" />
+              : <video src={`${file.url}?inline=1`} controls playsInline preload="metadata" aria-label={file.name} />}
+            <figcaption><a href={file.url} download={file.name}>Download {file.name}</a></figcaption>
+          </figure>
+        ))}
         {b.citations && b.citations.length > 0 && (
           <div className="bubble__cites">
             {b.citations.slice(0, 6).map((c, i) => {
@@ -76,7 +84,7 @@ const Bubble = memo(function Bubble({ row, side, pos, botId, ttsVoice, voiceProv
           </div>
         )}
       </div>
-      {side === 'left' && !b.streaming && canSpeakAloud() ? <button type="button" className="bubble__speak" onClick={()=>{ unlockSpeech(); speakText(b.text, detectLanguage(b.text) ?? (navigator.language || 'en-US'), undefined, spokenVoiceFor({ id: botId, ttsVoice, voiceProvider, voice: xaiVoice })); }} aria-label="Read aloud" title="Read aloud">🔊</button> : null}
+      {side === 'left' && b.text && !b.streaming && canSpeakAloud() ? <button type="button" className="bubble__speak" onClick={()=>{ unlockSpeech(); speakText(b.text, detectLanguage(b.text) ?? (navigator.language || 'en-US'), undefined, spokenVoiceFor({ id: botId, ttsVoice, voiceProvider, voice: xaiVoice })); }} aria-label="Read aloud" title="Read aloud">🔊</button> : null}
       <span className="bubble__time">{clock(row.createdAt)}</span>
     </div>
   );

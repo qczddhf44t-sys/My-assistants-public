@@ -71,6 +71,8 @@ export function resolveAgyBin(override?: string): string | null {
 
   const home = os.homedir();
   const knownLocations = [
+    path.join(home, '.gemini', 'bin', 'agy'),
+    path.join(home, '.antigravity', 'antigravity', 'bin', 'agy'),
     path.join(home, '.local', 'bin', 'agy'),
     '/Applications/Gemini.app/Contents/Helpers/agy',
     '/Applications/Antigravity.app/Contents/Helpers/agy',

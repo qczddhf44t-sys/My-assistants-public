@@ -2,7 +2,7 @@ import Carbon
 import Cocoa
 import WebKit
 
-let cloudServerURL = URL(string: "https://203-0-113-10.sslip.io")!
+let cloudServerURL = URL(string: "https://YOUR_SERVER_HOST")!
 let localServerURL = URL(string: "http://127.0.0.1:8787")!
 private let serverURLDefaultsKey = "AssistantServerURL"
 
@@ -30,7 +30,7 @@ func isAppHost(_ url: URL?) -> Bool {
 }
 
 
-private let webCacheVersion = "ui-repairs-16"
+private let webCacheVersion = "ui-repairs-17"
 
 private func loadAssistantSite(in webView: WKWebView) {
     let finish = {
@@ -69,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     private var hudLabel: NSTextField?
     private var hudHideWorkItem: DispatchWorkItem?
     private var watchRenewTimer: Timer?
+    private var localServerCheck: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let config = WKWebViewConfiguration()
@@ -82,6 +83,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         config.userContentController.addUserScript(AssistantVoiceBridge.userScript)
         config.userContentController.add(companion, name: CompanionService.scriptHandlerName)
         config.userContentController.addUserScript(CompanionService.userScript)
+        config.userContentController.add(AssistantNotificationBridge.shared, name: AssistantNotificationBridge.handlerName)
+        config.userContentController.addUserScript(AssistantNotificationBridge.userScript)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
@@ -93,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
         self.webView = webView
         voiceBridge.attach(to: webView)
+        AssistantNotificationBridge.shared.attach(to: webView, serverURL: appURL)
 
         let contentRect = NSRect(x: 0, y: 0, width: 1180, height: 800)
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable]
@@ -141,7 +145,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         }
     }
 
-    @objc func reloadPage(_ sender: Any?) { webView.reload() }
+    @objc func reloadPage(_ sender: Any?) {
+        if webView.url == nil {
+            loadAssistantSite(in: webView)
+        } else {
+            webView.reload()
+        }
+    }
     @objc func goBack(_ sender: Any?) { if webView.canGoBack { webView.goBack() } }
     @objc func goForward(_ sender: Any?) { if webView.canGoForward { webView.goForward() } }
     @objc func openInSafari(_ sender: Any?) {
@@ -150,15 +160,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     @objc func useThisMac(_ sender: Any?) {
-        UserDefaults.standard.set(localServerURL.absoluteString, forKey: serverURLDefaultsKey)
-        companion.setServerURL(localServerURL)
-        loadAssistantSite(in: webView)
+        localServerCheck?.cancel()
+        localServerCheck = Task { @MainActor [weak self] in
+            let url = localServerURL.appendingPathComponent("api/health")
+            let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 3)
+            var available = false
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let payload = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                available = response.url == url && (response as? HTTPURLResponse)?.statusCode == 200 && payload?["ok"] as? Bool == true
+            } catch { /* A stopped or unreachable local server is handled below. */ }
+
+            guard !Task.isCancelled, let self else { return }
+            if available {
+                self.switchServer(to: localServerURL)
+            } else {
+                self.showServerError(local: true)
+            }
+        }
     }
 
     @objc func useCloudServer(_ sender: Any?) {
-        UserDefaults.standard.set(cloudServerURL.absoluteString, forKey: serverURLDefaultsKey)
-        companion.setServerURL(cloudServerURL)
+        localServerCheck?.cancel()
+        switchServer(to: cloudServerURL)
+    }
+
+    private func switchServer(to url: URL) {
+        UserDefaults.standard.set(url.absoluteString, forKey: serverURLDefaultsKey)
+        companion.setServerURL(url)
+        AssistantNotificationBridge.shared.configure(serverURL: url)
         loadAssistantSite(in: webView)
+    }
+
+    private func showServerError(local: Bool) {
+        guard window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = local ? "Couldn’t reach the server on this Mac" : "Couldn’t reach the cloud server"
+        alert.informativeText = local
+            ? "Start the local assistant server with npm run local in the project folder, then retry. To use this Mac’s screen and files with the cloud assistant, choose Pair This Mac in the Server menu."
+            : "Check your internet connection, then try again."
+        alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: local ? "Use Cloud Server" : "Close")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertFirstButtonReturn {
+                if local { self?.useThisMac(nil) }
+                else { self?.reloadPage(nil) }
+            } else if local {
+                self?.useCloudServer(nil)
+            }
+        }
     }
 
     @objc func pairThisMac(_ sender: Any?) {
@@ -225,6 +275,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         runWatchAutoReinstall(force: true)
     }
 
+    @objc func sendTestNotificationNow(_ sender: Any?) {
+        AssistantNotificationBridge.shared.requestPermission { granted in
+            guard granted else { return }
+            AssistantNotificationBridge.shared.scheduleBanner(
+                identifier: "mac-test-\(UUID().uuidString)",
+                title: "My Assistants",
+                subtitle: "Inline Reply Ready",
+                body: "Mac notifications are working! Click Reply on this banner to message your assistant.",
+                category: AssistantNotificationBridge.categoryMessage,
+                userInfo: ["kind": "test", "forcePresent": true],
+                delaySeconds: 0.2
+            )
+        }
+    }
+
     private func scheduleWatchAutoRenewCheck() {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 10) { [weak self] in
             self?.runWatchAutoReinstall(force: false)
@@ -235,7 +300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
     }
 
     private func runWatchAutoReinstall(force: Bool) {
-        let scriptPath = "/Users/developer/clone-app/scripts/auto-reinstall-watch.sh"
+        let scriptPath = "/path/to/clone-app/scripts/auto-reinstall-watch.sh"
         guard FileManager.default.isExecutableFile(atPath: scriptPath) else { return }
         DispatchQueue.global(qos: .utility).async {
             let proc = Process()
@@ -282,6 +347,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
         let watchItem = NSMenuItem(title: "Reinstall iPhone & Apple Watch Apps", action: #selector(refreshWatchAndPhoneAppsNow(_:)), keyEquivalent: "")
         watchItem.target = self
         menu.addItem(watchItem)
+
+        let notifItem = NSMenuItem(title: "Send Test Notification", action: #selector(sendTestNotificationNow(_:)), keyEquivalent: "")
+        notifItem.target = self
+        menu.addItem(notifItem)
 
         menu.addItem(.separator())
 
@@ -573,9 +642,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func webView(_ webView: WKWebView, didReceiveServerRedirectForProvisionalNavigation navigation: WKNavigation!) {}
 
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        let failure = error as NSError
+        guard webView === self.webView, failure.domain == NSURLErrorDomain,
+              failure.code != NSURLErrorCancelled else { return }
+        showServerError(local: isUsingThisMac)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if let title = webView.title, !title.isEmpty, webView === self.webView {
-            window.title = title
+        if webView === self.webView {
+            AssistantNotificationBridge.shared.syncCookiesFromWebView()
+            if let title = webView.title, !title.isEmpty {
+                window.title = title
+            }
         }
     }
 }

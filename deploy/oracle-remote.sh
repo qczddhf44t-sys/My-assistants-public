@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 APP_DIR=/opt/clone-app
-DOMAIN=203-0-113-10.sslip.io
+DOMAIN=YOUR_SERVER_HOST
 PUBLIC_URL=https://$DOMAIN
 
 [[ $(uname -m) == aarch64 || $(uname -m) == arm64 ]] || { echo "Oracle ARM64 requis." >&2; exit 1; }
@@ -92,9 +92,11 @@ fi
 
 export APP_RELEASE=${1:-manual}
 docker image prune -f >/dev/null 2>&1 || true
-docker builder prune -f --keep-storage=3GB >/dev/null 2>&1 || true
+docker builder prune -f --keep-storage=1GB >/dev/null 2>&1 || true
 docker compose --env-file .env -f deploy/compose.yml config --quiet
 docker compose --env-file .env -f deploy/compose.yml up -d --build --remove-orphans
+docker image prune -a -f >/dev/null 2>&1 || true
+docker builder prune -f --keep-storage=1GB >/dev/null 2>&1 || true
 if ! docker compose --env-file .env -f deploy/compose.yml exec -T https grep -q 'reverse_proxy app:8787' /etc/caddy/Caddyfile 2>/dev/null; then
   docker compose --env-file .env -f deploy/compose.yml up -d --force-recreate https
 fi

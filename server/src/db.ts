@@ -18,6 +18,15 @@ CREATE TABLE IF NOT EXISTS users (
   avatar_url TEXT,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS web_search_budgets (
+  id TEXT NOT NULL DEFAULT (lower(hex(randomblob(16)))),
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL,
+  monthly_limit INTEGER,
+  month TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, provider)
+);
 CREATE TABLE IF NOT EXISTS auth_sessions (
   token TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -112,6 +121,14 @@ CREATE TABLE IF NOT EXISTS routines (
   last_run_at INTEGER,
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS routine_email_delivery (
+  routine_id TEXT PRIMARY KEY REFERENCES routines(id) ON DELETE CASCADE,
+  attachment TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  schedule TEXT NOT NULL,
+  timezone TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'approved'
+);
 CREATE TABLE IF NOT EXISTS tasks (
   id TEXT PRIMARY KEY,
   bot_id TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
@@ -145,6 +162,21 @@ function addColumn(table: string, col: string, ddl: string) {
   const cols = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
   if (!cols.some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${ddl}`);
 }
+addColumn('routine_email_delivery', 'status', "TEXT NOT NULL DEFAULT 'approved'");
+db.exec(`
+  UPDATE routine_email_delivery AS d SET status='needs_approval'
+  WHERE status='approved' AND EXISTS (
+    SELECT 1 FROM routines r WHERE r.id=d.routine_id
+    AND (r.prompt<>d.prompt OR r.schedule<>d.schedule OR r.timezone<>d.timezone)
+  );
+  CREATE TRIGGER IF NOT EXISTS invalidate_routine_email_delivery
+  AFTER UPDATE OF prompt, schedule, timezone ON routines
+  WHEN OLD.prompt<>NEW.prompt OR OLD.schedule<>NEW.schedule OR OLD.timezone<>NEW.timezone
+  BEGIN
+    UPDATE routine_email_delivery SET status='needs_approval'
+    WHERE routine_id=NEW.id AND status='approved';
+  END;
+`);
 addColumn('bots', 'voice', "TEXT NOT NULL DEFAULT 'luna'");
 addColumn('bots', 'voice_speed', 'REAL NOT NULL DEFAULT 1');
 addColumn('bots', 'voice_language', "TEXT NOT NULL DEFAULT 'auto'");
@@ -184,3 +216,5 @@ export const now = () => Date.now();
 // "Only act when I say so" action gate (default ON): global per user, plus per Bot.
 addColumn('users', 'action_gate', 'INTEGER NOT NULL DEFAULT 1');
 addColumn('bots', 'action_gate', 'INTEGER NOT NULL DEFAULT 1');
+// Per-Bot Mac Control access (default ON for all existing and newly created Bots).
+addColumn('bots', 'mac_control', 'INTEGER NOT NULL DEFAULT 1');

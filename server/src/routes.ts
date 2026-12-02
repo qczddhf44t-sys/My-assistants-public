@@ -14,7 +14,8 @@ import { globalGateOn, isConfirmation, isRefusal, setGlobalGate } from './action
 import { deleteSecret, detectPastedSecret, listSecrets, setSecret } from './secrets.js';
 import { computerState, ensureComputer, refreshComputer, suspendComputer } from './computer.js';
 import { computer as orgo } from './providers/computer.js';
-import { catalog, connectedToolkits, deleteConnection, disconnect, googleProfile, startConnect, startGoogleLogin, toolkitInfo } from './composio.js';
+import { AppConnectionSetupError, catalog, composioKeyFor, connectedToolkits, deleteComposioKey, deleteConnection, disconnect, googleProfile, saveComposioKey, startConnect, startGoogleLogin, toolkitInfo } from './composio.js';
+import { FEATURED_APPS } from './featured-apps.js';
 import { runRoutine, scheduleRoutine, unscheduleRoutine } from './routines.js';
 import { deleteEventTrigger } from './triggers.js';
 import { dispatchRoomMessage } from './agent/rooms.js';
@@ -139,7 +140,7 @@ api.post('/auth/logout', (c) => { destroySession(c); return c.json({ ok: true })
 
 // everything below requires a session
 api.use('/*', async (c, next) => {
-  if (c.req.path.startsWith('/api/auth/') || c.req.path.startsWith('/api/apps/callback') || c.req.path.startsWith('/api/shared/files/') || c.req.path === '/api/health') return next();
+  if (c.req.path.startsWith('/api/auth/') || (c.req.method === 'GET' && c.req.path === '/api/apps/callback') || c.req.path.startsWith('/api/shared/files/') || c.req.path === '/api/health') return next();
   return requireUser(c, next);
 });
 
@@ -222,7 +223,7 @@ api.patch('/bots/:id', async (c) => {
     }
     delete p.conversationMemoryBackend;
   }
-  const cols: Record<string, string> = { name: 'name', label: 'label', description: 'description', instructions: 'instructions', avatarShape: 'avatar_shape', avatarColor: 'avatar_color', mode: 'mode', effort: 'effort', pinned: 'pinned', voice: 'voice', voiceSpeed: 'voice_speed', voiceLanguage: 'voice_language', ttsVoice: 'tts_voice', voiceProvider: 'voice_provider', llmProvider: 'llm_provider', llmModel: 'llm_model', memoryEnabled: 'memory_enabled', permissionMode: 'permission_mode', actionGate: 'action_gate' };
+  const cols: Record<string, string> = { name: 'name', label: 'label', description: 'description', instructions: 'instructions', avatarShape: 'avatar_shape', avatarColor: 'avatar_color', mode: 'mode', effort: 'effort', pinned: 'pinned', voice: 'voice', voiceSpeed: 'voice_speed', voiceLanguage: 'voice_language', ttsVoice: 'tts_voice', voiceProvider: 'voice_provider', llmProvider: 'llm_provider', llmModel: 'llm_model', memoryEnabled: 'memory_enabled', permissionMode: 'permission_mode', actionGate: 'action_gate', macControl: 'mac_control' };
   for (const [k, col] of Object.entries(cols)) {
     if (p[k] === undefined) continue;
     let value: unknown = k === 'ttsVoice' ? (parseKokoroVoice(p[k]) ?? 'af_heart') : k === 'voiceProvider' ? (p[k] === 'xai' ? 'xai' : 'kokoro') : k === 'voice' ? (String(p[k] ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 40) || 'luna') : (typeof p[k] === 'boolean' ? (p[k] ? 1 : 0) : p[k]);
@@ -347,7 +348,7 @@ export async function submitMessage(c: Pick<Context<AuthVars, '/bots/:id/message
       }
     }
     const extracted = extractedParts.join('\n\n').slice(0, 60_000);
-    const prompt=[safeText?.trim(),names.length?`Private attachments: ${files.map(file=>`[${file.name}](/api/bots/${b.id}/artifacts/${encodeURIComponent(file.name)})`).join(', ')}`:'',extracted?`Extracted file text:\n${extracted}`:''].filter(Boolean).join('\n\n');
+    const prompt=[safeText?.trim(),names.length?`Private attachments (in your Library — call copy_file_to_desktop to stage on your Linux desktop if a browser/app needs them): ${files.map(file=>`[${file.name}](/api/bots/${b.id}/artifacts/${encodeURIComponent(file.name)})`).join(', ')}`:'',extracted?`Extracted file text:\n${extracted}`:''].filter(Boolean).join('\n\n');
     const row = db.transaction(() => {
       if (watch && !db.prepare('INSERT OR IGNORE INTO watch_sends(device_id, request_id) VALUES (?, ?)').run(watch.id, watch.requestId).changes) return null;
       return appendRow(b.id, 'message', { type: 'message', role: 'user', text: visible });
@@ -449,13 +450,21 @@ api.delete('/bots/:id/secrets/:name', (c) => {
 
 api.get('/bots/:id/routines', (c) => {
   const b = ownBot(c.get('user').id, c.req.param('id'));
-  return b ? c.json({ routines: listRoutines(b.id) }) : c.json({ error: 'not found' }, 404);
+  if (!b) return c.json({ error: 'not found' }, 404);
+  const approvals = db.prepare(`
+    SELECT d.routine_id, d.attachment, d.status FROM routine_email_delivery d
+    JOIN routines r ON r.id=d.routine_id WHERE r.bot_id=? AND d.status<>'revoked'
+  `).all(b.id) as { routine_id: string; attachment: string; status: 'approved' | 'needs_approval' }[];
+  const byRoutine = new Map(approvals.map(({ routine_id, attachment, status }) => [routine_id, { attachment, status }]));
+  return c.json({ routines: listRoutines(b.id).map(routine => ({
+    ...routine, emailDelivery: byRoutine.get(routine.id) ?? null,
+  })) });
 });
 
 api.patch('/routines/:id', async (c) => {
+  const p = await c.req.json();
   const r = db.prepare('SELECT r.* FROM routines r JOIN bots b ON b.id=r.bot_id WHERE r.id=? AND b.user_id=?').get(c.req.param('id'), c.get('user').id) as any;
   if (!r) return c.json({ error: 'not found' }, 404);
-  const p = await c.req.json();
   const enabled = p.enabled === undefined ? !!r.enabled : !!p.enabled;
   const schedule = p.schedule ?? r.schedule; const prompt = p.prompt ?? r.prompt; const name = p.name ?? r.name;
   if (!String(schedule).startsWith('event:')) { try { const test=new Cron(schedule,{paused:true,timezone:'Europe/Paris'});test.stop(); } catch { return c.json({error:'Invalid schedule'},400); } }
@@ -474,15 +483,23 @@ api.post('/routines/:id/run', (c) => {
 });
 
 api.put('/routines/:id/email-delivery', async (c) => {
+  const body = await c.req.json<{
+    attachment?: unknown;
+    reviewed?: { prompt: string; schedule: string; timezone: string };
+  }>().catch(() => null);
   const routine = db.prepare('SELECT r.* FROM routines r JOIN bots b ON b.id=r.bot_id WHERE r.id=? AND b.user_id=?').get(c.req.param('id'), c.get('user').id) as any;
   if (!routine) return c.json({ error: 'not found' }, 404);
-  const { attachment } = await c.req.json().catch(() => ({}));
+  const { attachment, reviewed } = body ?? {};
   if (attachment === null) {
-    db.prepare('DELETE FROM routine_email_delivery WHERE routine_id=?').run(routine.id);
+    // Keep a revoked approval so routine sends cannot fall back to general tool permissions.
+    db.prepare("UPDATE routine_email_delivery SET status='revoked' WHERE routine_id=?").run(routine.id);
     return c.json({ attachment: null });
   }
   if (typeof attachment !== 'string' || !attachment.toLowerCase().endsWith('.pdf') || routine.schedule.startsWith('event:')) {
     return c.json({ error: 'Choose a PDF from the assistant’s Library and a timed routine.' }, 400);
+  }
+  if (reviewed && (reviewed.prompt !== routine.prompt || reviewed.schedule !== routine.schedule || reviewed.timezone !== routine.timezone)) {
+    return c.json({ error: 'The routine changed. Review the current instructions and schedule, then approve again.' }, 409);
   }
   try {
     if (readArtifact(routine.bot_id, attachment).subarray(0, 5).toString() !== '%PDF-') throw new Error('Invalid PDF');
@@ -490,9 +507,9 @@ api.put('/routines/:id/email-delivery', async (c) => {
     return c.json({ error: 'The attachment is not a readable PDF in this assistant’s Library.' }, 400);
   }
   db.prepare(`
-    INSERT INTO routine_email_delivery(routine_id,attachment,prompt,schedule,timezone) VALUES (?,?,?,?,?)
+    INSERT INTO routine_email_delivery(routine_id,attachment,prompt,schedule,timezone,status) VALUES (?,?,?,?,?,'approved')
     ON CONFLICT(routine_id) DO UPDATE SET attachment=excluded.attachment,prompt=excluded.prompt,
-      schedule=excluded.schedule,timezone=excluded.timezone
+      schedule=excluded.schedule,timezone=excluded.timezone,status=excluded.status
   `).run(routine.id, attachment, routine.prompt, routine.schedule, routine.timezone);
   return c.json({ attachment, schedule: routine.schedule, timezone: routine.timezone });
 });
@@ -576,29 +593,70 @@ api.get('/bots/:id/screenshot', async (c) => {
 
 // ---------- apps (Composio marketplace) ----------
 
+api.put('/apps/composio', async (c) => {
+  const user = c.get('user');
+  const { apiKey } = await c.req.json<{ apiKey?: string }>().catch(() => ({ apiKey: '' }));
+  try {
+    await saveComposioKey(user.id, typeof apiKey === 'string' ? apiKey : '');
+    hub.emit(user.id, { type: 'connections' });
+    return c.json({ ok: true, configured: true, source: 'ui' as const });
+  } catch (e) {
+    return c.json({ error: (e as Error).message || 'Could not save Composio API key.' }, 400);
+  }
+});
+
+api.delete('/apps/composio', (c) => {
+  const user = c.get('user');
+  deleteComposioKey(user.id);
+  hub.emit(user.id, { type: 'connections' });
+  const next = composioKeyFor(user.id);
+  return c.json({ ok: true, configured: !!next.key, source: next.source });
+});
+
 api.get('/apps', async (c) => {
   const user = c.get('user');
   const search = (c.req.query('search') ?? '').toLowerCase();
   const category = c.req.query('category') ?? '';
-  const [all, connected] = await Promise.all([catalog(), connectedToolkits(user.id).catch(() => new Set<string>())]);
+  const keyInfo = composioKeyFor(user.id);
+  const result = await Promise.all([catalog(user.id), connectedToolkits(user.id)]).catch(() => null);
+  if (!result) return c.json({ error: 'The app catalog is currently unavailable. Try again shortly.' }, 502);
+  const [all, connected] = result;
   let items: Toolkit[] = all.map((t) => ({ ...t, connected: connected.has(t.slug) }));
   if (search) items = items.filter((t) => t.name.toLowerCase().includes(search) || t.slug.includes(search) || t.description?.toLowerCase().includes(search));
   if (category) items = items.filter((t) => t.categories.some((x) => x.toLowerCase() === category.toLowerCase()));
   const categories = [...new Set(all.flatMap((t) => t.categories))].sort();
   const connectedApps = all.filter((t) => connected.has(t.slug)).map((t) => ({ ...t, connected: true }));
-  return c.json({ apps: items.slice(0, Number(c.req.query('limit') ?? 120)), connected: [...connected], connectedApps, categories, total: items.length });
+  const featuredApps = FEATURED_APPS.flatMap(({ slug }) => {
+    const match = items.find((app) => app.slug === slug);
+    return match ? [match] : [];
+  });
+  return c.json({ configured: !!keyInfo.key, source: keyInfo.source, apps: items.slice(0, Number(c.req.query('limit') ?? 120)), connected: [...connected], connectedApps, featuredApps, categories, total: items.length });
 });
 
 api.post('/apps/:slug/connect', async (c) => {
   const user = c.get('user');
+  if (!composioKeyFor(user.id).key) return c.json({ error: 'Add a Composio API key in Connected apps to connect this app.' }, 503);
   const slug = c.req.param('slug');
-  const { botId, seq } = await c.req.json<{ botId?: string; seq?: number }>().catch(() => ({} as any));
+  const { botId, seq, authConfigId } = await c.req.json<{ botId?: string; seq?: number; authConfigId?: unknown }>().catch(() => ({} as { botId?: string; seq?: number; authConfigId?: unknown }));
+  const shopifyAuthConfigId = slug === 'shopify' && typeof authConfigId === 'string' ? authConfigId.trim() : undefined;
+  if (shopifyAuthConfigId && !/^ac_[A-Za-z0-9_-]+$/.test(shopifyAuthConfigId)) {
+    return c.json({ error: 'Enter the Shopify auth config ID from Composio (starts with ac_).' }, 400);
+  }
   const cb = new URL(`${env.serverUrl}/api/apps/callback`);
   cb.searchParams.set('slug', slug);
   if (botId) cb.searchParams.set('bot', botId);
   if (seq) cb.searchParams.set('seq', String(seq));
-  const r = await startConnect(user.id, slug, cb.toString());
-  return c.json(r);
+  try {
+    const app = await toolkitInfo(slug, user.id);
+    if (!app) return c.json({ error: 'This app is unavailable in the catalog.' }, 404);
+    if (app.noAuth) return c.json({ error: 'This app is already available without signing in.' }, 400);
+    const { redirectUrl } = await startConnect(user.id, slug, cb.toString(), shopifyAuthConfigId);
+    if (!redirectUrl || new URL(redirectUrl).protocol !== 'https:') throw new Error('Missing HTTPS sign-in link');
+    return c.json({ redirectUrl });
+  } catch (error) {
+    if (error instanceof AppConnectionSetupError) return c.json({ error: error.message }, 409);
+    return c.json({ error: 'Couldn’t open sign-in for this app. Check its Composio configuration and try again.' }, 502);
+  }
 });
 
 api.get('/apps/callback', async (c) => {
@@ -606,23 +664,29 @@ api.get('/apps/callback', async (c) => {
   const slug = c.req.query('slug') ?? '';
   const botId = c.req.query('bot');
   const seq = Number(c.req.query('seq') ?? 0);
-  const ok = c.req.query('status') !== 'failed';
-  const userExists = db.prepare('SELECT 1 FROM users WHERE id=?').get(userId);
-  if (userExists && ok) {
+  const failed = c.req.query('status') === 'failed';
+  let verified = false;
+  if (userId && !failed) {
     const connected = await connectedToolkits(userId).catch(() => new Set<string>());
     if (connected.has(slug)) {
+      verified = true;
       hub.emit(userId, { type: 'connections' });
-      if (botId && ownBot(userId, botId)) {
-        const info = await toolkitInfo(slug);
-        if (seq) {
-          const row = getRow(botId, seq);
-          if (row?.body.type === 'card' && row.body.card === 'connect') updateRow(botId, seq, { ...row.body, status: 'connected' });
+      if (botId && seq && ownBot(userId, botId)) {
+        const row = getRow(botId, seq);
+        if (row?.body.type === 'card' && row.body.card === 'connect' && row.body.toolkit === slug && row.body.status === 'pending') {
+          updateRow(botId, seq, { ...row.body, status: 'connected' });
+          enqueue(botId, { type: 'system', text: `The user connected ${row.body.toolkitName}. Continue with what you were doing.` });
         }
-        enqueue(botId, { type: 'system', text: `The user connected ${info?.name ?? slug}. Continue with what you were doing.` });
       }
     }
   }
-  return c.html(`<!doctype html><meta charset="utf-8"><title>Connected</title><body style="font-family:system-ui;padding:40px;text-align:center">${ok ? 'Connected. You can close this window.' : 'Connection failed.'}<script>try{window.opener&&window.opener.postMessage({type:'grokbot-connected',slug:${JSON.stringify(slug)},ok:${ok}},'*')}catch(e){};setTimeout(()=>window.close(),800)</script></body>`);
+  const message = failed ? 'Connection failed. Return to Connected apps to try again.'
+    : verified ? 'App connected. You can close this window.'
+    : 'Return to Connected apps to check your connection.';
+  const notify = verified
+    ? `<script>window.opener?.postMessage({type:'grokbot-connected'},${JSON.stringify(new URL(env.appUrl).origin)});setTimeout(()=>window.close(),800)</script>`
+    : '';
+  return c.html(`<!doctype html><meta charset="utf-8"><title>App sign-in</title><body style="font-family:system-ui;padding:40px;text-align:center">${message}${notify}</body>`);
 });
 
 api.delete('/apps/:slug', async (c) => {

@@ -13,7 +13,26 @@ export function Onboarding() {
   useEffect(() => { void api.onboarding().then((state) => setVisible(!state.completed)); }, []);
   if (!visible) return null;
   const connect = () => { setVisible(false); useConfigUI.getState().openAppSettings('models'); };
-  const notifications = async () => { setBusy(true); setNote(''); try { if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) throw new Error('This browser doesn’t support Web Push notifications.'); const config = await request<{ configured: boolean; publicKey: string | null }>('/push/config'); if (!config.publicKey) throw new Error('Notifications aren’t set up on the server.'); if (await Notification.requestPermission() !== 'granted') throw new Error('Permission denied on this device.'); const registration = await navigator.serviceWorker.ready; const subscription = await registration.pushManager.getSubscription() ?? await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: vapidBytes(config.publicKey) }); await request('/push/subscribe', 'POST', subscription.toJSON()); setNote('Notifications turned on for this device.'); } catch (error) { setNote((error as Error).message); } finally { setBusy(false); } };
+  const notifications = async () => {
+    setBusy(true); setNote('');
+    try {
+      const nativeBridge = (window as unknown as { AssistantNativeNotifications?: { enable(): Promise<{ error?: string }> } }).AssistantNativeNotifications;
+      if (nativeBridge) {
+        const res = await nativeBridge.enable();
+        if (res?.error) throw new Error(res.error);
+        setNote('Notifications turned on for this device.');
+        return;
+      }
+      if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) throw new Error('This browser doesn’t support Web Push notifications.');
+      const config = await request<{ configured: boolean; publicKey: string | null }>('/push/config');
+      if (!config.publicKey) throw new Error('Notifications aren’t set up on the server.');
+      if (await Notification.requestPermission() !== 'granted') throw new Error('Permission denied on this device.');
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.getSubscription() ?? await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: vapidBytes(config.publicKey) });
+      await request('/push/subscribe', 'POST', subscription.toJSON());
+      setNote('Notifications turned on for this device.');
+    } catch (error) { setNote((error as Error).message); } finally { setBusy(false); }
+  };
   const finish = async () => { setBusy(true); try { await api.completeOnboarding(); setVisible(false); } finally { setBusy(false); } };
   return <div className="onboarding" role="dialog" aria-modal="true" aria-label="Premiers pas"><div className="onboarding__card">
     <div className="onboarding__progress">Step {step + 1} of 3</div>

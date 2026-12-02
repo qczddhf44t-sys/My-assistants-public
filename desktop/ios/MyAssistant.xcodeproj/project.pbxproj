@@ -26,7 +26,7 @@ B20000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147
     INFOPLIST_KEY_WKApplication = YES; INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.example.myassistant;
     INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = YES; INFOPLIST_KEY_CFBundleDisplayName = "My Assistants";
     PRODUCT_BUNDLE_IDENTIFIER = com.example.myassistant.watchkitapp; PRODUCT_NAME = "My Assistants Watch";
-    CURRENT_PROJECT_VERSION = 4; MARKETING_VERSION = 1.0; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = 3A45F9J45K;
+    CURRENT_PROJECT_VERSION = 4; MARKETING_VERSION = 1.0; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = YOUR_TEAM_ID;
 }; };
 		B10000000000000000000010 = { isa = XCBuildConfiguration; name = Release; buildSettings = {
     SDKROOT = watchos; SUPPORTED_PLATFORMS = "watchos watchsimulator"; TARGETED_DEVICE_FAMILY = 4;
@@ -35,7 +35,7 @@ B20000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147
     INFOPLIST_KEY_WKApplication = YES; INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.example.myassistant;
     INFOPLIST_KEY_WKRunsIndependentlyOfCompanionApp = YES; INFOPLIST_KEY_CFBundleDisplayName = "My Assistants";
     PRODUCT_BUNDLE_IDENTIFIER = com.example.myassistant.watchkitapp; PRODUCT_NAME = "My Assistants Watch";
-    CURRENT_PROJECT_VERSION = 4; MARKETING_VERSION = 1.0; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = 3A45F9J45K;
+    CURRENT_PROJECT_VERSION = 4; MARKETING_VERSION = 1.0; CODE_SIGN_STYLE = Automatic; DEVELOPMENT_TEAM = YOUR_TEAM_ID;
 }; };
 
 /* Begin PBXBuildFile section */
@@ -45,6 +45,7 @@ B20000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147
 		A10000000000000000000004 /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000015 /* SceneDelegate.swift */; };
 		A10000000000000000000005 /* AssistantVoiceBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000017 /* AssistantVoiceBridge.swift */; };
 		A10000000000000000000006 /* AssistantShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000018 /* AssistantShortcuts.swift */; };
+		A10000000000000000000007 /* AssistantNotificationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000019 /* AssistantNotificationBridge.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -54,6 +55,7 @@ B20000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147
 		A10000000000000000000015 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
 		A10000000000000000000017 /* AssistantVoiceBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AssistantVoiceBridge.swift; path = ../shared/AssistantVoiceBridge.swift; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000018 /* AssistantShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistantShortcuts.swift; sourceTree = "<group>"; };
+		A10000000000000000000019 /* AssistantNotificationBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AssistantNotificationBridge.swift; path = ../shared/AssistantNotificationBridge.swift; sourceTree = SOURCE_ROOT; };
 		A10000000000000000000014 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A10000000000000000000020 /* My Assistants.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "My Assistants.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -86,6 +88,7 @@ B20000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147
 				A10000000000000000000012 /* AssistantViewController.swift */,
 				A10000000000000000000017 /* AssistantVoiceBridge.swift */,
 				A10000000000000000000018 /* AssistantShortcuts.swift */,
+				A10000000000000000000019 /* AssistantNotificationBridge.swift */,
 				A10000000000000000000013 /* Assets.xcassets */,
 				A10000000000000000000014 /* Info.plist */,
 			);
@@ -175,6 +178,7 @@ B20000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147
 				A10000000000000000000004 /* SceneDelegate.swift in Sources */,
 				A10000000000000000000005 /* AssistantVoiceBridge.swift in Sources */,
 				A10000000000000000000006 /* AssistantShortcuts.swift in Sources */,
+				A10000000000000000000007 /* AssistantNotificationBridge.swift in Sources */,
 				A10000000000000000000002 /* AssistantViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -229,7 +233,7 @@ B20000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 4;
-				DEVELOPMENT_TEAM = 3A45F9J45K;
+				DEVELOPMENT_TEAM = YOUR_TEAM_ID;
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MyAssistant/Info.plist;
@@ -257,7 +261,7 @@ B20000000000000000000003 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 4;
-				DEVELOPMENT_TEAM = 3A45F9J45K;
+				DEVELOPMENT_TEAM = YOUR_TEAM_ID;
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = MyAssistant/Info.plist;

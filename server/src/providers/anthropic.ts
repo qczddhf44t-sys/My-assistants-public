@@ -40,10 +40,21 @@ function wrap(error: unknown): never {
 }
 
 export async function listAnthropicModels(apiKey: string, signal?: AbortSignal): Promise<LlmModelOption[]> {
-  const res = await fetch(`${ANTHROPIC_API}/models?limit=100`, { headers: headers(apiKey), signal });
-  const body = await readJson(res);
-  if (!res.ok) throw errorFromHttp(res, body, 'Could not list Claude models.');
-  const rows = Array.isArray(body.data) ? body.data : [];
+  const rows = [];
+  const cursors = new Set<string>();
+  const url = new URL(`${ANTHROPIC_API}/models?limit=100`);
+  signal ??= AbortSignal.timeout(10_000);
+  while (true) {
+    const res = await fetch(url.href, { headers: headers(apiKey), signal });
+    const body = await readJson(res);
+    if (!res.ok) throw errorFromHttp(res, body, 'Could not list Claude models.');
+    if (Array.isArray(body.data)) rows.push(...body.data);
+    if (!body.has_more) break;
+    const cursor = body.last_id;
+    if (typeof cursor !== 'string' || !cursor || cursors.has(cursor)) throw new Error('Claude could not finish listing models.');
+    cursors.add(cursor);
+    url.searchParams.set('after_id', cursor);
+  }
   return rows
     .map((row: any) => ({ id: String(row.id ?? ''), displayName: String(row.display_name ?? row.id ?? '') }))
     .filter((row: LlmModelOption) => row.id);

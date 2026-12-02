@@ -35,6 +35,7 @@ import { attachMacRelay, macRelayApi } from './mac-relay.js';
 import { googleApi } from './google.js';
 import { startRetentionSweep } from './privacy-settings.js';
 import { startNightlyBackups } from './backups.js';
+import { startServerMetricsSampler, stopServerMetricsSampler } from './server-metrics.js';
 import { ttsApi } from './tts.js';
 import { talkApi } from './talk-fast.js';
 import { sttApi } from './stt-groq.js';
@@ -106,7 +107,7 @@ const server = serve({ fetch: app.fetch, port: env.port, hostname: env.host }, (
 attachVncRelay(server as unknown as Server);
 attachMacRelay(server as unknown as Server);
 startWorker();
-for (const sig of ['SIGINT','SIGTERM'] as const) process.on(sig, () => { stopReminders(); stopWorker(); codex.close(); closeAccountClients(); server.close(); setTimeout(() => process.exit(0), 2000).unref(); });
+for (const sig of ['SIGINT','SIGTERM'] as const) process.on(sig, () => { stopReminders(); stopServerMetricsSampler(); stopWorker(); codex.close(); closeAccountClients(); server.close(); setTimeout(() => process.exit(0), 2000).unref(); });
 // GROKBOT_NO_SCHEDULER=1 for extra dev/test servers sharing a database copy, so routines and triggers don't fire twice.
 if (process.env.GROKBOT_NO_SCHEDULER !== '1') {
   initRoutines(enqueue);
@@ -115,6 +116,7 @@ initProactive(enqueue);
 startReminders();
 } else console.log('[grokbot] scheduler disabled (GROKBOT_NO_SCHEDULER=1)');
 startIdleWatcher();
+startServerMetricsSampler();
 startMemoryConsolidation();
 startNightlyBackups();
 startRetentionSweep();

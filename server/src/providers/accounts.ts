@@ -6,7 +6,7 @@ import { newId } from '../lib/ids.js';
 import { encryptConnector, decryptConnector } from '../connector-crypto.js';
 import { CodexClient, codex } from './codex.js';
 import { AntigravityProvider, agyAccountHome, cancelAgyOAuthLogin, completeAgyOAuthLogin, listAgyModels, startAgyOAuthLogin } from './antigravity.js';
-import { chatgptModelOptions } from './codex-models.js';
+import { accountDefaultChatgptModel, chatgptModelOptions, setChatgptModelCache } from './codex-models.js';
 import { noteModelRequest, noteRequest, recordUsageLimit, watchCodexRateLimits } from './usage.js';
 import { testAnthropicKey, listAnthropicModels, AnthropicProvider } from './anthropic.js';
 import {
@@ -131,9 +131,23 @@ export function markModelUnavailable(accountId: string, model: string, hint?: st
   list.push(hint ? { id: model, hint } : { id: model });
   db.prepare('UPDATE ai_accounts SET unavailable_models=? WHERE id=?').run(JSON.stringify(list.slice(-50)), accountId);
 }
+export function canRefreshAccount(row: AccountRow): boolean {
+  if (row.kind === 'chatgpt' || row.kind === 'antigravity') return true;
+  if (!row.encrypted_config) return false;
+  try {
+    const secret = decryptConnector<Credentials>(row.encrypted_config);
+    if (row.kind === 'gemini') return isGeminiOAuth(secret) || hasGeminiApiKey(secret);
+    if (row.kind === 'claude') return typeof secret.apiKey === 'string' && !!secret.apiKey;
+    return typeof secret.apiKey === 'string' && !!secret.apiKey && typeof secret.baseUrl === 'string' && !!secret.baseUrl;
+  } catch {
+    return false;
+  }
+}
+
 export const publicAccount = (row: AccountRow) => {
   const gemini = accountGeminiInfo(row);
   const connected = row.state === 'connected' || row.state === 'verified';
+  const canRefresh = canRefreshAccount(row);
   const entitlement = gemini?.entitlement
     ?? (row.kind === 'antigravity' ? (connected ? 'Antigravity CLI (agy) · Google AI subscription' : 'Not connected') : null);
   return {
@@ -141,6 +155,7 @@ export const publicAccount = (row: AccountRow) => {
     activeAuth: gemini?.activeAuth ?? (row.kind === 'antigravity' && connected ? 'oauth' : null),
     hasApiKey: gemini ? gemini.hasApiKey : (row.kind !== 'chatgpt' && row.kind !== 'antigravity' && !!row.encrypted_config),
     hasGoogleSignIn: gemini ? gemini.hasGoogleSignIn : (row.kind === 'chatgpt' || row.kind === 'antigravity'),
+    canRefresh,
     entitlement,
     label:row.label, identity:row.identity || null, model:row.model, models:accountModels(row),
     state:row.state, lastTestedAt:row.last_tested_at, error:row.last_error,
@@ -150,6 +165,7 @@ export const publicAccount = (row: AccountRow) => {
 
 const MODELS_SYNC_MS = 3 * 60 * 60 * 1000;
 const lastModelSync = new Map<string, number>();
+const accountRefreshes = new Map<string, Promise<ReturnType<typeof publicAccount>>>();
 
 /** Refresh the model list from the provider’s /models (or equivalent) without sending a test chat. Failures never disconnect the account. */
 export async function syncAccountModelLists(userId: string) {
@@ -159,7 +175,7 @@ export async function syncAccountModelLists(userId: string) {
 
 async function syncAccountModelList(row: AccountRow, opts?: { force?: boolean }) {
   const prev = lastModelSync.get(row.id) || 0;
-  if (!opts?.force && Date.now() - prev < MODELS_SYNC_MS) return;
+  if (!opts?.force && (accountRefreshes.has(row.id) || Date.now() - prev < MODELS_SYNC_MS)) return;
   lastModelSync.set(row.id, Date.now());
   if (row.kind === 'chatgpt') return; // Codex already supplies the plan list on refresh
   const family = providerFamily({ provider: row.provider, kind: row.kind });
@@ -178,7 +194,7 @@ async function syncAccountModelList(row: AccountRow, opts?: { force?: boolean })
     return;
   }
   if (!row.encrypted_config || !connected) {
-    persistEntitledModels(row, applyModelEntitlements(accountModels(row), { family, connected: false, learnedDenied: unavailableModels(row), refreshAvailability: true }));
+    if (opts?.force) throw new Error('Connect this account before refreshing models.');
     return;
   }
   let baseUrl: string | undefined;
@@ -205,9 +221,11 @@ async function syncAccountModelList(row: AccountRow, opts?: { force?: boolean })
       else hasPaidAccess = await fetchPaidAccess(providerFamily({ provider: row.provider, kind: row.kind, baseUrl: secret.baseUrl }), secret.apiKey, secret.baseUrl, AbortSignal.timeout(8_000));
     }
   } catch {
+    if (opts?.force) throw new Error('Could not refresh the provider’s model list. Check the connection and try again.');
     return;
   }
   if (!listed.length) {
+    if (opts?.force) throw new Error('The provider did not return a model list. Try refreshing again.');
     // Still apply local rules (non-chat, learned, known free/paid) to whatever is already stored.
     persistEntitledModels(row, applyModelEntitlements(accountModels(row), { family, connected: true, hasPaidAccess, learnedDenied: unavailableModels(row), refreshAvailability: true }));
     return;
@@ -236,7 +254,12 @@ async function syncAccountModelList(row: AccountRow, opts?: { force?: boolean })
     learnedDenied: unavailableModels(row),
     refreshAvailability: true,
   });
-  persistEntitledModels(row, next);
+  const current = accountRow(row.user_id, row.id);
+  if (current.encrypted_config !== row.encrypted_config || current.state !== row.state) {
+    if (opts?.force) throw new Error('The account changed during refresh. Try again.');
+    return;
+  }
+  persistEntitledModels(current, next);
 }
 
 function persistEntitledModels(row: AccountRow, next: AccountModelOption[]) {
@@ -421,18 +444,46 @@ export async function createAccount(userId:string, body:any) {
   const account = publicAccount(accountRow(userId,id));
   return warning ? { ...account, warning } : account;
 }
-export async function refreshAccount(userId:string,id:string) {
-  const row = accountRow(userId,id);
+export async function refreshAccount(userId: string, id: string) {
+  const row = accountRow(userId, id);
+  const active = accountRefreshes.get(id);
+  if (active) return active;
+  const refresh = refreshAccountStatus(row).finally(() => accountRefreshes.delete(id));
+  accountRefreshes.set(id, refresh);
+  return refresh;
+}
+
+export async function refreshAccounts(userId: string, accountId?: string) {
+  migrateAccounts(userId);
+  const rows = accountId ? [accountRow(userId, accountId)] : (db.prepare(
+    "SELECT * FROM ai_accounts WHERE user_id=? AND state IN ('connected', 'verified') ORDER BY created_at,id",
+  ).all(userId) as AccountRow[]);
+  const failed = await Promise.all(rows.map(async (row) => {
+    try {
+      const account = await refreshAccount(userId, row.id);
+      return account.connected && !account.error ? null : row.label;
+    } catch {
+      return row.label;
+    }
+  }));
+  return failed.filter((label): label is string => label !== null);
+}
+
+async function refreshAccountStatus(row: AccountRow) {
+  const { user_id: userId, id } = row;
+  lastModelSync.set(id, Date.now());
   if (row.kind === 'antigravity') {
     try {
       const agyListed = await listAgyModels(AbortSignal.timeout(20_000), undefined, id);
+      const current = accountRow(userId, id);
+      if (current.state === 'disconnected' && row.state !== 'disconnected') return publicAccount(current);
       const models = applyModelEntitlements(
         agyListed.map((m, i) => ({ id: m.id, displayName: m.displayName, isDefault: i === 0 })),
-        { family: 'antigravity', connected: true, hasPaidAccess: true, learnedDenied: unavailableModels(row), refreshAvailability: true },
+        { family: 'antigravity', connected: true, hasPaidAccess: true, learnedDenied: unavailableModels(current), refreshAvailability: true },
       );
-      const chosenModel = models.some((m) => m.id === row.model && m.available !== false)
-        ? row.model
-        : (models.find((m) => m.available !== false)?.id || row.model || '');
+      const chosenModel = models.some((m) => m.id === current.model && m.available !== false)
+        ? current.model
+        : (models.find((m) => m.available !== false)?.id || current.model || '');
       db.prepare("UPDATE ai_accounts SET models_json=?,model=?,state='connected',last_error=NULL,updated_at=? WHERE id=?")
         .run(JSON.stringify(models), chosenModel, now(), id);
       pending.delete(id);
@@ -444,7 +495,7 @@ export async function refreshAccount(userId:string,id:string) {
     }
     return publicAccount(accountRow(userId, id));
   }
-  if (row.kind === 'gemini') {
+  if (row.kind === 'gemini' && accountGeminiInfo(row)?.activeAuth !== 'api_key') {
     if (!row.encrypted_config) return publicAccount(row);
     try {
       const secret = decryptConnector<Credentials>(row.encrypted_config);
@@ -453,7 +504,8 @@ export async function refreshAccount(userId:string,id:string) {
       const merged = mergeGeminiCredentials(secret, refreshed.credentials);
       let modelsList = GEMINI_OAUTH_MODELS.map((m) => ({ id: m.id, displayName: m.displayName }));
       if (merged.apiKey) {
-        try { modelsList = await listGeminiModels(merged.apiKey, AbortSignal.timeout(8_000)); } catch { /* keep Code Assist list */ }
+        modelsList = await listGeminiModels(merged.apiKey, AbortSignal.timeout(8_000));
+        if (!modelsList.length) throw new Error('Gemini did not return a model list. Try refreshing again.');
       }
       const models = applyModelEntitlements(modelsList, { family: 'gemini', hasPaidAccess: false, connected: true, learnedDenied: unavailableModels(row), refreshAvailability: true });
       const chosenModel = models.some(m => m.id === row.model && m.available !== false) ? row.model : (preferredAvailableModel(models, 'gemini') || row.model || 'gemini-2.5-flash');
@@ -468,12 +520,28 @@ export async function refreshAccount(userId:string,id:string) {
     }
     return publicAccount(accountRow(userId,id));
   }
-  if (row.kind !== 'chatgpt') return publicAccount(row);
+  if (row.kind !== 'chatgpt') {
+    await syncAccountModelList(row, { force: true });
+    db.prepare('UPDATE ai_accounts SET last_error=NULL WHERE id=? AND last_error IS ?').run(id, row.last_error);
+    return publicAccount(accountRow(userId, id));
+  }
   try {
-    const status:any = await accountClient(row).status();
+    const status = await accountClient(row).status();
     const models = chatgptModelOptions(status.models);
     const connected = status.account?.type === 'chatgpt';
-    db.prepare('UPDATE ai_accounts SET models_json=?,model=?,state=?,identity=?,last_error=NULL,updated_at=? WHERE id=?').run(JSON.stringify(models),models.some(m=>m.id===row.model)?row.model:(models.find(m=>m.isDefault)?.id || models[0]?.id || ''),connected?'connected':'disconnected',status.account?.email || null,now(),id);
+    const current = accountRow(userId, id);
+    if (current.state === 'disconnected' && row.state !== 'disconnected') return publicAccount(current);
+    const state = connected ? 'connected' : 'disconnected';
+    if (connected && !models.length) {
+      db.prepare('UPDATE ai_accounts SET state=?,identity=?,last_error=?,updated_at=? WHERE id=?')
+        .run(state, status.account.email ?? null, 'Codex did not return a model list. Try refreshing again.', now(), id);
+    } else {
+      const model = models.some((m) => m.id === current.model && m.available !== false)
+        ? current.model : accountDefaultChatgptModel(models) ?? '';
+      db.prepare('UPDATE ai_accounts SET models_json=?,model=?,state=?,identity=?,last_error=NULL,updated_at=? WHERE id=?')
+        .run(JSON.stringify(models), model, state, status.account?.email ?? null, now(), id);
+      if (row.legacy) setChatgptModelCache({ connected, models: status.models });
+    }
     if (connected) pending.delete(id);
   } catch {
     db.prepare('UPDATE ai_accounts SET last_error=?,updated_at=? WHERE id=? AND state<>?').run('Codex could not be reached just now. The account is still connected — try Refresh status in a moment.', now(), id, 'disconnected');

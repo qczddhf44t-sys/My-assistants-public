@@ -125,7 +125,7 @@ test('parseFastReply: junk, empty or unclear replies hand off to the main agent'
   assert.deepEqual(parseFastReply('{"say":"Sure, one sec."}'), { say: 'Sure, one sec.', handoff: true });
   assert.equal(parseFastReply('not json').handoff, true);
   assert.equal(parseFastReply('{"say":"","handoff":false}').handoff, true);
-  assert.match(fastSystemPrompt({ name: 'Quinn' }, 'Alex'), /NO tools/);
+  assert.match(fastSystemPrompt({ name: 'Quinn' }, 'Sam'), /NO tools/);
   assert.equal(fastModelOptions('openai/gpt-oss-20b').reasoning_effort, 'low');
   assert.equal(fastModelOptions('llama-3.1-8b-instant').reasoning_effort, undefined);
 });

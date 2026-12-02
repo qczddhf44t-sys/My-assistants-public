@@ -22,6 +22,18 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         Self.handleIncomingURL(url)
     }
 
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        AssistantNotificationBridge.shared.applicationDidBecomeActive()
+    }
+
+    func sceneWillResignActive(_ scene: UIScene) {
+        AssistantNotificationBridge.shared.syncCookiesFromWebView()
+    }
+
+    func sceneDidEnterBackground(_ scene: UIScene) {
+        AssistantNotificationBridge.shared.applicationDidEnterBackground()
+    }
+
     private static func handleIncomingURL(_ url: URL) {
         guard url.scheme?.lowercased() == "myassistant" else { return }
         let host = (url.host ?? "").lowercased()

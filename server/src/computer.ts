@@ -1,10 +1,11 @@
 import { db, now } from './db.js';
+import { AVATAR_FILLS } from './avatar-colors.js';
 import { env } from './env.js';
 import { hub } from './lib/hub.js';
 import { OrgoError } from './orgo.js';
-import { computer as orgo } from './providers/computer.js';
+import { computer as orgo, desktopRequest, SELF_HOSTED_SCREEN_SIZE } from './providers/computer.js';
 import { getLive } from './store.js';
-import type { ComputerState } from './types.js';
+import type { AvatarColor, ComputerState } from './types.js';
 
 /**
  * One Orgo Linux computer per user (the "box"). Every bot gets its own Orgo screen
@@ -32,7 +33,10 @@ function setStatus(userId: string, status: ComputerState['status'], extra: { org
 export function computerState(userId: string): ComputerState {
   const r = rowFor(userId);
   const screens = (db.prepare('SELECT bot_id, screen_id FROM screens WHERE user_id=?').all(userId) as any[]).map((s) => ({ botId: s.bot_id, screenId: s.screen_id }));
-  return { status: r.status, orgoId: r.orgo_id, error: r.error, screens, maxScreens: MAX_SCREENS };
+  return {
+    status: r.status, orgoId: r.orgo_id, error: r.error, screens, maxScreens: MAX_SCREENS,
+    ...(env.computerProvider === 'self-hosted' && { defaultScreenSize: SELF_HOSTED_SCREEN_SIZE, nativeClipboard: true }),
+  };
 }
 
 let workspaceId = env.orgoWorkspaceId;
@@ -138,8 +142,18 @@ async function prepareBox(id: string) {
 export async function screenFor(userId: string, botId: string): Promise<{ computerId: string; screenId: string }> {
   const computerId = await ensureComputer(userId);
   if (env.computerProvider === 'self-hosted') {
-    await orgo.getScreen(computerId, botId);
-    db.prepare('INSERT OR REPLACE INTO screens(bot_id,user_id,screen_id,last_used_at) VALUES (?,?,?,?)').run(botId,userId,botId,now());
+    const bot = db.prepare('SELECT name, avatar_color FROM bots WHERE id=? AND user_id=?')
+      .get(botId, userId) as { name: string; avatar_color: AvatarColor } | undefined;
+    if (!bot) throw new Error('Assistant not found');
+    const accent = Object.hasOwn(AVATAR_FILLS, bot.avatar_color) ? AVATAR_FILLS[bot.avatar_color] : AVATAR_FILLS.black;
+    await desktopRequest(botId, 'ensure', { name: bot.name, accent });
+    const updated = db.prepare('UPDATE screens SET last_used_at=? WHERE bot_id=? AND user_id=? AND screen_id=?')
+      .run(now(), botId, userId, botId);
+    if (!updated.changes) {
+      db.prepare('INSERT OR REPLACE INTO screens(bot_id,user_id,screen_id,last_used_at) VALUES (?,?,?,?)')
+        .run(botId, userId, botId, now());
+      hub.emit(userId, { type: 'computer', state: computerState(userId) });
+    }
     return {computerId,screenId:botId};
   }
   const mine = db.prepare('SELECT screen_id FROM screens WHERE bot_id=?').get(botId) as any;

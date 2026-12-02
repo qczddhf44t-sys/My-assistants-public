@@ -51,7 +51,7 @@ La procédure ci-dessous a été testée automatiquement en extrayant une archiv
 2. Depuis `/opt/clone-app`, arrêtez uniquement l’application : `docker compose --env-file .env -f deploy/compose.yml stop app`.
 3. Sauvegardez le volume actuel avant toute manipulation : `docker run --rm -v personal-assistant_app-data:/source:ro -v /opt/clone-app/restore:/backup debian:bookworm-slim sh -c 'tar czf /backup/pre-restore-app-data.tar.gz -C /source .'`.
 4. Videz puis restaurez le volume avec une image temporaire : `docker run --rm -v personal-assistant_app-data:/data -v /opt/clone-app/restore:/restore debian:bookworm-slim sh -c 'find /data -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && tar xzf /restore/assistant-backup.tar.gz -C /tmp && cp -a /tmp/data/. /data/ && chown -R 1000:1000 /data'`.
-5. Redémarrez : `docker compose --env-file .env -f deploy/compose.yml up -d app`, puis contrôlez `curl -fsS https://203-0-113-10.sslip.io/api/health`.
+5. Redémarrez : `docker compose --env-file .env -f deploy/compose.yml up -d app`, puis contrôlez `curl -fsS https://YOUR_SERVER_HOST/api/health`.
 6. Connectez-vous, vérifiez une conversation, un souvenir et un fichier connus, puis examinez les tâches interrompues avant de les reprendre.
 
 Si le contrôle échoue, arrêtez l’app et restaurez `pre-restore-app-data.tar.gz` avec la même méthode. Le `.env` existant et le mot de passe administrateur ne sont ni remplacés ni régénérés.

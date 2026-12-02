@@ -16,7 +16,7 @@ import { LlmHttpError } from './providers/llm-http.js';
 import { ProviderError } from './providers/types.js';
 import { hub } from './lib/hub.js';
 import { loadChatgptModels } from './providers/codex-models.js';
-import { usageForUser } from './llm-usage.js';
+import { consumeCodexUsageRefresh, usageForUser } from './llm-usage.js';
 
 // Chats that inherit the global default show its label in the header, so refresh the roster when it changes.
 const refreshChats = (userId: string) => hub.emit(userId, { type: 'roster' });
@@ -36,8 +36,25 @@ function fail(error: unknown, fallback: string) {
 
 llmApi.get('/status', async (c) => { await loadChatgptModels(); return c.json(llmStatusForUser(c.get('user').id)); });
 
-// Usage remaining per AI account (ChatGPT via Codex rate limits, Gemini via Code Assist quota or a labelled estimate). Cached ~60s.
-llmApi.get('/usage', async (c) => c.json(await usageForUser(c.get('user').id)));
+// Usage remaining per AI account (ChatGPT via Codex rate limits, Gemini via Code Assist quota or a labelled estimate). Cached ~60s unless ?refresh=1.
+llmApi.get('/usage', async (c) => {
+  const force = c.req.query('refresh') === '1' || c.req.query('force') === '1';
+  return c.json(await usageForUser(c.get('user').id, force));
+});
+
+llmApi.post('/usage/refresh', async (c) => c.json(await usageForUser(c.get('user').id, true)));
+
+llmApi.post('/usage/reset', async (c) => {
+  const body = await c.req.json().catch(() => ({})) as { accountId?: unknown; creditId?: unknown };
+  try {
+    const accountId = typeof body.accountId === 'string' ? body.accountId.trim() : undefined;
+    const creditId = typeof body.creditId === 'string' ? body.creditId.trim() : undefined;
+    return c.json(await consumeCodexUsageRefresh(c.get('user').id, accountId, creditId));
+  } catch (error) {
+    const { error: message, status } = fail(error, 'Could not use usage refresh credit.');
+    return c.json({ error: message }, status);
+  }
+});
 
 llmApi.put('/default', async (c) => {
   const body = await c.req.json().catch(() => ({})) as { provider?: unknown; model?: unknown };

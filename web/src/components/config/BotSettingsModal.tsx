@@ -1,5 +1,5 @@
 import { assistantRequest } from '../AssistantWorkspace';
-import type { AiAccount } from './AccountConnections';
+import type { AiAccount } from '../../lib/configApi';
 import { DownloadButton } from '../DownloadButton';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AvatarColor, AvatarShape, Bot, Memory, Routine, Skill } from '@shared/types';
@@ -90,8 +90,8 @@ export function BotSettingsModal() {
 
 // ---------------------------------------------------------------------------
 
-type Draft = Pick<Bot, 'name' | 'label' | 'description' | 'instructions' | 'avatarShape' | 'avatarColor' | 'effort' | 'mode' | 'llmAccountId' | 'llmProvider' | 'llmModel' | 'llmTask' | 'permissionMode' | 'memoryBackend' | 'actionGate'>;
-const draftOf = (b: Bot): Draft => ({ name: b.name, label: b.label, description: b.description, instructions: b.instructions, avatarShape: b.avatarShape, avatarColor: b.avatarColor, effort: b.effort, mode: b.mode, llmAccountId:b.llmAccountId ?? '', llmProvider: b.llmProvider ?? '', llmModel: b.llmModel ?? '', llmTask: b.llmTask ?? '', permissionMode: b.permissionMode ?? 'ask_risky', actionGate: b.actionGate ?? true, memoryBackend: normalizeMemoryBackend(b.memoryBackend) });
+type Draft = Pick<Bot, 'name' | 'label' | 'description' | 'instructions' | 'avatarShape' | 'avatarColor' | 'effort' | 'mode' | 'llmAccountId' | 'llmProvider' | 'llmModel' | 'llmTask' | 'permissionMode' | 'memoryBackend' | 'actionGate' | 'macControl'>;
+const draftOf = (b: Bot): Draft => ({ name: b.name, label: b.label, description: b.description, instructions: b.instructions, avatarShape: b.avatarShape, avatarColor: b.avatarColor, effort: b.effort, mode: b.mode, llmAccountId:b.llmAccountId ?? '', llmProvider: b.llmProvider ?? '', llmModel: b.llmModel ?? '', llmTask: b.llmTask ?? '', permissionMode: b.permissionMode ?? 'ask_risky', actionGate: b.actionGate ?? true, macControl: b.macControl ?? true, memoryBackend: normalizeMemoryBackend(b.memoryBackend) });
 
 function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) {
   const [accounts,setAccounts]=useState<AiAccount[]>([]);
@@ -166,6 +166,9 @@ function GeneralTab({ bot, onClose }: { bot: Bot; onClose: () => void }) {
         </Field>
         <Field label="Only act when I say so" hint="Uses the computer, files, browser, email, messages or calendar only when you clearly ask. Background work can only suggest. Overrides “Never ask”. Turning off the main switch in Settings → Permissions turns it off for every Bot.">
           <Switch on={draft.actionGate ?? true} label="Only act when I say so" onChange={(v) => put('actionGate', v)} />
+        </Field>
+        <Field label="Mac Control access" hint="Allows this Bot to use your paired Mac and background cursor (Cua Driver) when Mac Control is enabled in Settings → Mac Control.">
+          <Switch on={draft.macControl ?? true} label="Mac Control access" onChange={(v) => put('macControl', v)} />
         </Field>
         <Field label="Permissions" hint={PERMISSION_MODE_HINT[draft.permissionMode]}>
           <Segmented label="Permissions" value={draft.permissionMode} options={PERMISSION_MODE_OPTIONS} onChange={(v) => put('permissionMode', v)} />

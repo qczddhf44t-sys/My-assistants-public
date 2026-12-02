@@ -11,6 +11,7 @@ Object.assign(process.env,{NODE_ENV:'test',SESSION_SECRET:'accounts-test-secret'
 const {db,now}=await import('../../server/src/db.js');
 await import('../../server/src/db-config.js');
 const accounts=await import('../../server/src/providers/accounts.js');
+const {codex}=await import('../../server/src/providers/codex.js');
 const memory=await import('../../server/src/shared-memory.js');
 const {resolveModelProvider}=await import('../../server/src/providers/model.js');
 const {setChatModel}=await import('../../server/src/chat-model.js');
@@ -24,6 +25,7 @@ for(const id of ['b1','b2']) db.prepare('INSERT INTO bots(id,user_id,name,create
 db.prepare('INSERT INTO bots(id,user_id,name,created_at,updated_at) VALUES (?,?,?,?,?)').run('foreign','u2','foreign',now(),now());
 const calls:{key:string;model:string}[]=[];
 let rejectKey='';
+const catalogByKey = new Map<string, string[]>();
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async (input:any,init:any={})=>{
  const url=String(input),key=String(init.headers?.authorization || init.headers?.Authorization || '');
@@ -44,12 +46,12 @@ globalThis.fetch=async (input:any,init:any={})=>{
   const payload=JSON.parse(init.body);calls.push({key,model:payload.model});
   return new Response('data: '+JSON.stringify({response:{candidates:[{content:{parts:[{text:'OK from Gemini OAuth'}]}}]}})+'\n\n',{headers:{'Content-Type':'text/event-stream'}});
  }
- if(url.endsWith('/models'))return new Response(JSON.stringify({data:[{id:'test-model'}]}),{headers:{'Content-Type':'application/json'}});
+ if(url.endsWith('/models'))return new Response(JSON.stringify({data:(catalogByKey.get(key) ?? ['test-model']).map(id=>({id}))}),{headers:{'Content-Type':'application/json'}});
  const payload=JSON.parse(init.body);calls.push({key,model:payload.model});
  return new Response('data: '+JSON.stringify({choices:[{delta:{content:'OK'}}]})+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
 };
 const baseUrl='http://127.0.0.1:9876/v1';
-after(()=>{accounts.closeAccountClients();globalThis.fetch=originalFetch;db.close();fs.rmSync(temp,{recursive:true,force:true});});
+after(()=>{codex.close();accounts.closeAccountClients();globalThis.fetch=originalFetch;db.close();fs.rmSync(temp,{recursive:true,force:true});});
 let first:any,second:any;
 test('migrate once, preserve existing key and never give legacy ChatGPT to another user',async()=>{
  await connectLlmProvider('u1','custom','legacy-key-123456','test-model',{baseUrl});
@@ -187,4 +189,52 @@ test('multiple Gemini accounts can sign in with Google email OAuth and stream re
  assert.equal(verified.state,'verified');
  const refreshed=await accounts.refreshAccount('u1',g2.id);
  assert.equal(refreshed.state,'connected');assert.equal(refreshed.identity,'second.gemini@gmail.com');
+});
+
+test('refresh discovers paginated models for the selected account and keeps the last list if a page fails', async () => {
+  const alpha = await accounts.createAccount('u1', { provider: 'chatgpt', label: 'Alpha GPT' });
+  const beta = await accounts.createAccount('u1', { provider: 'chatgpt', label: 'Beta GPT' });
+  await accounts.startAccountLogin('u1', alpha.id);
+  await accounts.startAccountLogin('u1', beta.id);
+  await Promise.all([accounts.refreshAccount('u1', alpha.id), accounts.refreshAccount('u1', beta.id)]);
+  const catalog = path.join(accounts.accountClient(accounts.accountRow('u1', alpha.id)).home, 'fixture-models.json');
+  fs.writeFileSync(catalog, JSON.stringify([
+    { model: 'gpt-6.2-astra', displayName: 'GPT-6.2 Astra' },
+    { model: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol' },
+  ]));
+
+  const app = new Hono().route('/accounts', accountsApi);
+  db.prepare('INSERT INTO auth_sessions VALUES (?,?,?,?)').run('refresh-session', 'u1', now(), now() + 60_000);
+  const request = () => app.request('/accounts/refresh', {
+    method: 'POST',
+    headers: { cookie: 'grokbot_session=refresh-session', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ accountId: alpha.id }),
+  });
+  const response = await request();
+  assert.equal(response.status, 200);
+  const result = await response.json() as { accounts: (typeof alpha)[]; failedAccounts: string[] };
+  assert.deepEqual(result.failedAccounts, []);
+  assert.deepEqual(result.accounts.find((account) => account.id === alpha.id)?.models.map((model) => model.id), ['test-gpt', 'gpt-6.2-astra', 'gpt-6.2-sol']);
+  assert.deepEqual(result.accounts.find((account) => account.id === beta.id)?.models.map((model) => model.id), ['test-gpt']);
+
+  fs.writeFileSync(catalog, 'null');
+  const failed = await (await request()).json() as typeof result;
+  assert.deepEqual(failed.failedAccounts, ['Alpha GPT']);
+  assert.equal(failed.accounts.find((account) => account.id === alpha.id)?.models.length, 3);
+});
+
+test('bulk refresh bypasses the model cache for connected API accounts', async () => {
+  const apiKey = 'refresh-model-key-12345';
+  const account = await accounts.createAccount('u1', { provider: 'custom', label: 'Refresh API', apiKey, baseUrl });
+  await accounts.syncAccountModelLists('u1');
+  try {
+    catalogByKey.set(`Bearer ${apiKey}`, ['test-model', 'gemini-4-carbon']);
+    const failures = await accounts.refreshAccounts('u1');
+    assert.ok(!failures.includes(account.label));
+    const refreshed = accounts.listAccounts('u1').find((entry) => entry.id === account.id);
+    assert.equal(refreshed?.model, 'test-model');
+    assert.equal(refreshed?.models.find((model) => model.id === 'gemini-4-carbon')?.available, true);
+  } finally {
+    catalogByKey.delete(`Bearer ${apiKey}`);
+  }
 });

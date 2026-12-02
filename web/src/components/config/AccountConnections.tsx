@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { assistantRequest as request } from '../AssistantWorkspace';
+import { UsageRing } from '../ChatModelPicker';
+import { formatExpiry, formatReset, usageRefreshTooltip, type UsageReportLike } from '../../lib/chatModels';
+import { configApi, type AiAccount } from '../../lib/configApi';
 import { ConfirmButton } from './ui';
 import '../../styles/accounts.css';
-export interface AiAccount { id:string;provider:string;kind:string;authMode?:'oauth'|'api_key'|'both';activeAuth?:'oauth'|'api_key'|null;hasApiKey?:boolean;hasGoogleSignIn?:boolean;entitlement?:string|null;label:string;identity?:string|null;model:string;models:{id:string;displayName:string;available?:boolean;hint?:string}[];state:string;connected:boolean;lastTestedAt:number|null;error:string|null;warning?:string }
 interface Provider {id:string;name:string;kind:string;baseUrl?:string;docsUrl?:string;hint?:string;model?:string}
 const stateLabel = (state:string) => ({
   connected:'Connected', verified:'Response verified', saved:'Sign-in needed', disconnected:'Disconnected',
@@ -14,9 +16,48 @@ export function AccountConnections() {
   const [geminiSignInMode,setGeminiSignInMode]=useState<'oauth'|'api_key'>('oauth');
   const [googleCode,setGoogleCode]=useState('');
   const [busy,setBusy]=useState(false),[note,setNote]=useState(''),[login,setLogin]=useState<any>(null),[copied,setCopied]=useState(false);
-  const load=useCallback(async()=>{const data=await request('/ai-accounts');setAccounts(data.accounts);setProviders(data.providers);},[]);
+  const [usage,setUsage]=useState<UsageReportLike|null>(null);
+  const load=useCallback(async()=>{
+    const [data,usageReport]=await Promise.all([
+      request('/ai-accounts'),
+      request('/llm/usage').catch(()=>null),
+    ]);
+    setAccounts(data.accounts);
+    setProviders(data.providers);
+    if(usageReport)setUsage(usageReport);
+  },[]);
   useEffect(()=>{void load().catch(e=>setNote(e.message));},[load]);
   const act=async(fn:()=>Promise<void>)=>{setBusy(true);setNote('');try{await fn();await load();}catch(e){setNote((e as Error).message);}finally{setBusy(false);}};
+  const refreshAccountUsage=async(a?:AiAccount)=>{
+    setBusy(true);
+    setNote('');
+    try {
+      const result = await configApi.refreshAiAccounts(a?.id);
+      setAccounts(result.accounts);
+      setUsage(result.usage);
+      if (result.failedAccounts.length) {
+        setNote(`Could not refresh models for ${result.failedAccounts.join(', ')}. Try again in a moment.`);
+      } else if(a){
+        const au = result.usage.accounts?.[a.id];
+        const rc=au?.resetCredits;
+        const rcText=rc?` · ${rc.availableCount} usage refresh${rc.availableCount===1?'':'es'} available`:'';
+        setNote(`Connected models and usage refreshed for ${a.label}${au?.remainingPercent!=null?`: ${au.remainingPercent}% left`:''}${rcText}.`);
+      }else{
+        setNote('Connected models and usage refreshed for all accounts.');
+      }
+    } catch (e) {
+      setNote((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const consumeUsageRefresh=async(a:AiAccount)=>{
+    await act(async()=>{
+      const res=await request('/llm/usage/reset','POST',{accountId:a.id});
+      if(res?.usage)setUsage(res.usage);
+      setNote(res?.message || `Connected usage reset for ${a.label}.`);
+    });
+  };
   useEffect(()=>{
     if(!login || login.provider==='gemini' || login.provider==='antigravity' || login.authMode==='google_code')return;
     let active=true, running=false;
@@ -48,8 +89,15 @@ export function AccountConnections() {
   const begin=(p:Provider,account?:AiAccount,mode:'oauth'|'api_key'='oauth')=>{setAdding(p.id);setReplacing(account?.id || null);setGeminiSignInMode(p.kind==='gemini'?(account? 'api_key':mode):'api_key');setLabel(account?.label || `${p.name} ${accounts.filter(a=>a.provider===p.id).length+1}`);setKey('');setModel(account?.model || p.model || '');setBaseUrl(p.baseUrl || '');};
   const isGoogleLogin = login && (login.provider==='gemini' || login.provider==='antigravity' || login.authMode==='google_code');
   return <div className="accounts-panel">
-    <div className="accounts-intro"><div className="accounts-intro__copy"><h2>Your AI accounts</h2><p>Add more than one account from the same provider. Each account has its own sign-in or API key, and each bot can use a specific account.</p></div></div>
-    {note && <p role={/^Connected |returned a real response|is working/i.test(note)?"status":"alert"} className={`accounts-note${/^Connected |returned a real response|is working/i.test(note)?"":" accounts-note--error"}`}>{note}</p>}
+    <div className="accounts-intro">
+      <div className="accounts-intro__copy"><h2>Your AI accounts</h2><p>Add more than one account from the same provider. Each account has its own sign-in or API key, and each bot can use a specific account.</p></div>
+      <div className="accounts-intro__actions">
+        <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} title="Check all connected accounts for new models and update their usage" onClick={()=>void refreshAccountUsage()}>
+          {busy?'↻ Refreshing…':'↻ Refresh all models & usage'}
+        </button>
+      </div>
+    </div>
+    {note && <p role={/^Connected |returned a real response|is working|Nothing to reset|Used 1 usage refresh/i.test(note)?"status":"alert"} className={`accounts-note${/^Connected |returned a real response|is working|Nothing to reset|Used 1 usage refresh/i.test(note)?"":" accounts-note--error"}`}>{note}</p>}
     {login && !isGoogleLogin && <section className="accounts-login" aria-labelledby="accounts-login-title">
       <div className="accounts-login__heading"><span className="accounts-login__step">CHATGPT ACCOUNT</span><h3 id="accounts-login-title">Connect in your browser</h3><p>This opens the provider sign-in in a new tab on this device. You won’t need the remote computer or its terminal.</p></div>
       <ol className="accounts-login__steps"><li><span>1</span><div><strong>Open the secure sign-in page</strong><small>Sign in to the ChatGPT account you want this assistant to use.</small><a className="accounts-login__link" href={login.verificationUrl} target="_blank" rel="noreferrer">Open OpenAI sign-in <span aria-hidden="true">↗</span></a></div></li>
@@ -68,10 +116,41 @@ export function AccountConnections() {
     </section>}
     <div className="accounts-grid">{providers.map(p=>{const providerAccounts=accounts.filter(a=>a.provider===p.id);const connectedCount=providerAccounts.filter(a=>a.connected).length;const supportsSignIn=p.kind==='chatgpt'||p.kind==='gemini'||p.kind==='antigravity';return <section className="account-provider" key={p.id} aria-labelledby={`provider-${p.id}`}>
       <header><div><h3 id={`provider-${p.id}`}>{p.name}</h3><small>{p.kind==='chatgpt'?'ChatGPT sign-in · plan limits apply':p.kind==='antigravity'?'Antigravity CLI (agy) · Google AI subscription':p.kind==='gemini'?'Google email sign-in or AI Studio API key':'API key · provider billing and limits apply'}</small><span className="account-count">{providerAccounts.length?`${connectedCount} of ${providerAccounts.length} connected`:'No accounts connected'}</span></div><button className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={()=>begin(p,undefined,'oauth')}>+ {providerAccounts.length?'Add another account':'Add account'}</button></header>
-      {providerAccounts.map(a=><div className="account-row" key={a.id}>
-        <div className="account-title"><label>Account name<input aria-label={`Name for ${a.label}`} defaultValue={a.label} key={a.label} maxLength={80} onBlur={e=>{const value=e.target.value.trim();if(value && value!==a.label)void act(async()=>{await request(`/ai-accounts/${a.id}`,'PATCH',{label:value});});}}/></label><span className={`account-state account-state--${a.state}`}>{stateLabel(a.state)}</span></div>
+      {providerAccounts.map(a=>{
+        const u = usage?.accounts?.[a.id];
+        const resetCount = u?.resetCredits?.availableCount;
+        const tip = usageRefreshTooltip(u);
+        return <div className="account-row" key={a.id}>
+        <div className="account-title">
+          <label>Account name<input aria-label={`Name for ${a.label}`} defaultValue={a.label} key={a.label} maxLength={80} onBlur={e=>{const value=e.target.value.trim();if(value && value!==a.label)void act(async()=>{await request(`/ai-accounts/${a.id}`,'PATCH',{label:value});});}}/></label>
+          <div className="account-title__meta">
+            {a.connected && <UsageRing usage={u} />}
+            <span className={`account-state account-state--${a.state}`}>{stateLabel(a.state)}</span>
+          </div>
+        </div>
         {a.identity && <small>Signed in as {a.identity}</small>}
-        {a.models.length>0 && <select aria-label={`Model for ${a.label}`} disabled={busy} value={a.model} onChange={e=>void act(async()=>{await request(`/ai-accounts/${a.id}`,'PATCH',{model:e.target.value});})}>{a.models.map(m=><option value={m.id} key={m.id} disabled={m.available===false}>{m.displayName}{m.available===false?` · ${m.hint || 'Not on your plan'}`:''}</option>)}</select>}
+        {a.models.length>0 && <select aria-label={`Model for ${a.label}`} title={tip} disabled={busy} value={a.model} onChange={e=>void act(async()=>{await request(`/ai-accounts/${a.id}`,'PATCH',{model:e.target.value});})}>{a.models.map(m=><option value={m.id} key={m.id} disabled={m.available===false}>{m.displayName}{m.available===false?` · ${m.hint || 'Not on your plan'}`:''}</option>)}</select>}
+        {a.connected && u && (u.windows.length > 0 || u.resetCredits) && (
+          <div className="account-usage-summary" title={tip}>
+            {u.windows.map((w, idx) => (
+              <small key={`${w.label}-${idx}`} className="account-usage-window">
+                {w.label}: <strong>{100 - w.usedPercent}% left</strong>{w.resetsAt ? ` · ${formatReset(w.resetsAt)}` : ''}
+              </small>
+            ))}
+            {u.resetCredits && (
+              <div className="account-usage-credits">
+                <small className="account-usage-credits__head">
+                  <strong>{u.resetCredits.availableCount} usage refresh{u.resetCredits.availableCount === 1 ? '' : 'es'} available</strong>
+                </small>
+                {u.resetCredits.credits.map((c, idx) => (
+                  <small key={c.id || idx} className="account-usage-credits__item">
+                    Refresh #{idx + 1}: {c.title || 'Full reset'}{c.expiresAt ? ` · ${formatExpiry(c.expiresAt)}` : ''}
+                  </small>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {a.error && (() => {
           const urlMatch = a.error.match(/https:\/\/accounts\.google\.com\/[^\s"'<>]+/i);
           if (!urlMatch) return <p className="accounts-error">{a.error}</p>;
@@ -85,10 +164,24 @@ export function AccountConnections() {
           {(p.kind==='gemini' || p.kind==='antigravity') && <button disabled={busy || !!login} onClick={()=>void act(()=>signIn(a.id))}>{a.connected || a.hasGoogleSignIn || a.authMode==='oauth' || a.authMode==='both'?'Reconnect Google':'Sign in with Google'}</button>}
           {p.kind!=='chatgpt' && p.kind!=='antigravity' && <button disabled={busy} onClick={()=>begin(p,a,'api_key')}>{p.kind==='gemini'?(a.hasApiKey || a.authMode==='api_key' || a.authMode==='both'?'Replace key':'Use API key'):'Replace key'}</button>}
           {(p.kind==='chatgpt' || p.kind==='gemini' || p.kind==='antigravity') && <button disabled={busy} onClick={()=>void act(async()=>{await request(`/ai-accounts/${a.id}/refresh`,'POST');})}>Refresh status</button>}
+          <button className="has-usage-tip" disabled={busy} title={tip} data-tooltip={tip} onClick={()=>void refreshAccountUsage(a)}>
+            ↻ Refresh models & usage{resetCount != null ? ` (${resetCount})` : ''}
+          </button>
+          {resetCount != null && resetCount > 0 && (
+            <ConfirmButton
+              disabled={busy}
+              className="cfg-btn cfg-btn--secondary has-usage-tip"
+              confirmLabel={`Confirm reset (${resetCount} left)`}
+              title={tip}
+              onConfirm={()=>consumeUsageRefresh(a)}
+            >
+              Use usage refresh ({resetCount} left)
+            </ConfirmButton>
+          )}
           <button disabled={busy || !a.connected} onClick={()=>void act(async()=>{await request(`/ai-accounts/${a.id}/test`,'POST',undefined,30_000);setNote(`${a.label} returned a real response.`);})}>Test response</button>
           <ConfirmButton disabled={busy} confirmLabel="Disconnect this account" onConfirm={()=>act(async()=>{await request(`/ai-accounts/${a.id}`,'DELETE');})}>Disconnect</ConfirmButton>
         </div>
-      </div>)}
+      </div>;})}
       {!providerAccounts.length && <p className="account-empty">Add an account to make {p.name} available to your bots.</p>}
       {adding===p.id && <form className="account-form" onSubmit={e=>{e.preventDefault();void act(async()=>{
         const useOAuth = p.kind==='chatgpt' || p.kind==='antigravity' || (p.kind==='gemini' && geminiSignInMode==='oauth' && !replacing);

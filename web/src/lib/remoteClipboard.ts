@@ -3,10 +3,14 @@ export interface ClipboardSession {
   clipboardPasteFrom(text: string): void;
   sendKey(keysym: number, code: string, down?: boolean): void;
 }
+export function validateRemoteText(text: string) {
+  if (!text) throw new Error('Paste some text first.');
+  if (text.includes('\0') || new TextEncoder().encode(text).length > 65536) throw new Error('Paste at most 64 KB of plain text at a time.');
+}
+
 export function pasteRemoteText(session: ClipboardSession | null, enabled: boolean, text: string, terminal = false) {
   if (!enabled || !session) throw new Error('Take control of a connected computer before pasting.');
-  if (!text) throw new Error('Paste some text into the box first.');
-  if (new TextEncoder().encode(text).length > 65536) throw new Error('Paste at most 64 KB of text at a time.');
+  validateRemoteText(text);
   session.clipboardPasteFrom(text);
   // The clipboard travels on the same ordered VNC connection as the paste shortcut.
   // Do not focus the browser canvas: that can forward local keys unexpectedly.

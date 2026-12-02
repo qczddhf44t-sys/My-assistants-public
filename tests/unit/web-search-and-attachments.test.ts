@@ -31,13 +31,13 @@ test('buildRawEmail builds multipart/mixed MIME with PDF attachment', () => {
     subject: 'Candidature Stage',
     body: 'Bonjour, veuillez trouver mon CV en pièce jointe.',
     attachments: [
-      { filename: 'Sample_Resume_FR.pdf', contentType: 'application/pdf', content: Buffer.from('%PDF-1.4 fake') },
+      { filename: 'Your_Name_CV_FR.pdf', contentType: 'application/pdf', content: Buffer.from('%PDF-1.4 fake') },
     ],
   });
   const decoded = Buffer.from(raw, 'base64url').toString('utf8');
   assert.match(decoded, /Content-Type: multipart\/mixed; boundary="myassistant_[a-f0-9]+"/);
-  assert.match(decoded, /Content-Type: application\/pdf; name="Sample_Resume_FR\.pdf"/);
-  assert.match(decoded, /Content-Disposition: attachment; filename="Sample_Resume_FR\.pdf"/);
+  assert.match(decoded, /Content-Type: application\/pdf; name="Your_Name_CV_FR\.pdf"/);
+  assert.match(decoded, /Content-Disposition: attachment; filename="Your_Name_CV_FR\.pdf"/);
   assert.ok(decoded.includes(Buffer.from('%PDF-1.4 fake').toString('base64')));
 });
 
@@ -54,16 +54,16 @@ test('web_search connector encrypts Tavily key and passes days/time_range recenc
     capturedBody = JSON.parse(String(init?.body ?? '{}'));
     return new Response(JSON.stringify({
       results: [
-        { title: 'Stage Ergonomie Marseille', url: 'https://example.fr/stage-1', content: 'Offre publiée cette semaine.', published_date: '2026-11-18' },
+        { title: 'Ergonomics Internship Paris', url: 'https://example.fr/stage-1', content: 'Offre publiée cette semaine.', published_date: '2026-11-18' },
       ],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } });
   }) as typeof fetch;
 
   try {
-    const res = await webSearchForUser(userId, 'stage ergonomie Marseille', undefined, 7);
+    const res = await webSearchForUser(userId, 'ergonomics internship Paris', undefined, 7);
     assert.equal(res.provider, 'tavily');
     assert.equal(res.results.length, 1);
-    assert.equal(res.results[0].title, 'Stage Ergonomie Marseille');
+    assert.equal(res.results[0].title, 'Ergonomics Internship Paris');
     assert.equal(res.results[0].publishedDate, '2026-11-18');
     assert.equal(capturedBody.api_key, 'tvly-test-key-123456');
     assert.equal(capturedBody.days, 7);
@@ -77,10 +77,10 @@ test('web_search connector encrypts Tavily key and passes days/time_range recenc
 });
 
 test('github connector encrypts PAT and exposes login without leaking token', () => {
-  const status = saveConnector(userId, 'github', { token: 'ghp_secretToken1234567890', login: 'alex' }, true);
+  const status = saveConnector(userId, 'github', { token: 'ghp_secretToken1234567890', login: 'octocat' }, true);
   assert.equal(status.github.configured, true);
   assert.equal(status.github.enabled, true);
-  assert.equal(status.github.login, 'alex');
+  assert.equal(status.github.login, 'octocat');
   assert.equal(JSON.stringify(status).includes('ghp_secretToken'), false);
   assert.equal(githubTokenForUser(userId), 'ghp_secretToken1234567890');
   removeConnector(userId, 'github');

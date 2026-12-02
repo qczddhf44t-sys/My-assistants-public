@@ -1,7 +1,7 @@
 import { downloadFile } from '../lib/download';
 import { RemoteClipboard } from './RemoteClipboard';
 import { assistantRequest } from './AssistantWorkspace';
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import type RFBType from '@novnc/novnc';
 import type { Bot } from '@shared/types';
 import { BotAvatarFor } from '../avatar/BotAvatar';
@@ -9,6 +9,7 @@ import { api } from '../lib/api';
 import { botVars } from '../lib/colors';
 import { computerStatusText, screenSize, screensFull } from '../lib/computer';
 import { configApi } from '../lib/configApi';
+import { pasteRemoteText, validateRemoteText } from '../lib/remoteClipboard';
 import { useSelectedBot, useStore } from '../store';
 import { Icon } from './Icon';
 
@@ -28,8 +29,6 @@ interface ScreenProps {
   /** Panel only: the person asked for the large view, in this mode. */
   onExpand?: (mode: ScreenMode) => void;
   onModeChange?: (mode: ScreenMode) => void;
-  onConnChange?: (conn: Conn) => void;
-  sessionRef?: MutableRefObject<RFBType | null>;
 }
 
 /**
@@ -37,11 +36,13 @@ interface ScreenProps {
  * screen's aspect ratio. Watching is view-only. Taking control reconnects with mode=control and shows
  * a chin under the frame with the way back.
  */
-export function ComputerScreen({ bot, variant, initialMode = 'watch', hint, paused = false, onExpand, onModeChange, onConnChange, sessionRef }: ScreenProps) {
+export function ComputerScreen({ bot, variant, initialMode = 'watch', hint, paused = false, onExpand, onModeChange }: ScreenProps) {
   const computer = useStore((s) => s.computer);
   const frameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const rfbRef = useRef<RFBType | null>(null);
+  const clipboardId = useRef<string | null>(null);
+  const terminalPaste = useRef(false);
   const hadFrame = useRef(false);
   const autoWoke = useRef(false);
 
@@ -63,14 +64,11 @@ export function ComputerScreen({ bot, variant, initialMode = 'watch', hint, paus
   const hasScreen = !!computer?.screens?.some((s) => s.botId === bot.id);
   const { width, height } = screenSize(computer, bot.id, bot.isPrimary);
   const driving = mode === 'control';
+  const nativeClipboard = computer?.nativeClipboard === true;
+  const pasteEnabled = driving && conn === 'connected' && running;
   const large = variant === 'stage' || fullscreen;
   // The small panel view only streams a screen that already exists, so browsing bots never uses up screens.
   const wantLive = running && !paused && (variant === 'stage' || visible) && (opened || hasScreen);
-
-  const reportConn = useCallback((next: Conn) => {
-    setConn(next);
-    onConnChange?.(next);
-  }, [onConnChange]);
 
   const wake = useCallback(() => {
     setWaking(true); setWakeError(null);
@@ -99,15 +97,16 @@ export function ComputerScreen({ bot, variant, initialMode = 'watch', hint, paus
   }, []);
 
   useEffect(() => {
-    if (!wantLive || !canvasRef.current) { reportConn('idle'); return; }
+    if (!wantLive || !canvasRef.current) { setConn('idle'); return; }
     let disposed = false;
     let rfb: RFBType | null = null;
-    reportConn('connecting');
+    setConn('connecting');
     (async () => {
       const { default: RFB } = await import('@novnc/novnc');
       if (disposed || !canvasRef.current) return;
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      const url = `${proto}://${location.host}/api/bots/${bot.id}/screen?mode=${mode}`;
+      const id = mode === 'control' && nativeClipboard ? crypto.randomUUID().replaceAll('-', '') : null;
+      const url = `${proto}://${location.host}/api/bots/${bot.id}/screen?mode=${mode}${id ? `&clipboard=${id}` : ''}`;
       rfb = new RFB(canvasRef.current, url, { shared: true });
       rfb.viewOnly = mode === 'watch';
       rfb.scaleViewport = true;
@@ -116,29 +115,55 @@ export function ComputerScreen({ bot, variant, initialMode = 'watch', hint, paus
       rfb.focusOnClick = mode === 'control';
       rfb.addEventListener('connect', () => {
         if (!disposed) {
+          clipboardId.current = id;
           hadFrame.current = true;
-          reportConn('connected');
+          setConn('connected');
           if (mode === 'control') rfb?.focus();
         }
       });
       rfb.addEventListener('disconnect', (e) => {
-        if (!disposed) reportConn((e as CustomEvent<{ clean: boolean }>).detail?.clean ? 'disconnected' : 'error');
+        if (!disposed) clipboardId.current = null;
+        if (!disposed) setConn((e as CustomEvent<{ clean: boolean }>).detail?.clean ? 'disconnected' : 'error');
       });
-      rfb.addEventListener('securityfailure', () => { if (!disposed) reportConn('error'); });
+      rfb.addEventListener('securityfailure', () => { if (!disposed) setConn('error'); });
       rfbRef.current = rfb;
-      if (sessionRef) sessionRef.current = rfb;
-    })().catch(() => { if (!disposed) reportConn('error'); });
+    })().catch(() => { if (!disposed) setConn('error'); });
     const el = canvasRef.current;
     return () => {
       disposed = true;
       try { rfb?.disconnect(); } catch { /* already closed */ }
       rfbRef.current = null;
-      if (sessionRef) sessionRef.current = null;
+      clipboardId.current = null;
       el.innerHTML = '';
     };
-  }, [bot.id, wantLive, mode, attempt, reportConn, sessionRef]);
+  }, [bot.id, wantLive, mode, attempt, nativeClipboard]);
 
   useEffect(() => { onModeChange?.(mode); }, [mode]);
+
+  const pasteText = useCallback(async (text: string, terminal: boolean) => {
+    if (!pasteEnabled) throw new Error('Take control of a connected computer before pasting.');
+    validateRemoteText(text);
+    if (!nativeClipboard) { pasteRemoteText(rfbRef.current, true, text, terminal); return; }
+    const id = clipboardId.current;
+    if (!id) throw new Error('Reconnect to this computer before pasting.');
+    await api.pasteDesktop(bot.id, id, text, terminal);
+  }, [bot.id, nativeClipboard, pasteEnabled]);
+
+  const capturePasteShortcut = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!pasteEnabled || !(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== 'v') return;
+    // Let the browser dispatch its native paste event with the clipboard contents.
+    terminalPaste.current = event.type === 'keydown' && event.shiftKey;
+    event.stopPropagation();
+  };
+  const capturePaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    if (!pasteEnabled) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const terminal = terminalPaste.current;
+    terminalPaste.current = false;
+    const text = event.clipboardData.getData('text/plain');
+    void pasteText(text, terminal).catch((error: Error) => setNote(error.message));
+  };
 
   const handBack = useCallback(() => {
     setMode('watch');
@@ -206,7 +231,7 @@ export function ComputerScreen({ bot, variant, initialMode = 'watch', hint, paus
     >
       <div className="screen__body">
         <div className="screen__view" style={{ aspectRatio: `${width} / ${height}` }}>
-          <div ref={canvasRef} className="screen__canvas" />
+          <div ref={canvasRef} className="screen__canvas" onKeyDownCapture={capturePasteShortcut} onKeyUpCapture={capturePasteShortcut} onPasteCapture={capturePaste} />
           {/* noVNC swallows clicks on its canvas, so the way into the large view is a button laid over it. */}
           {expandable && <button type="button" className="screen__expand" onClick={() => onExpand?.('watch')} aria-label={`Open ${bot.name}’s computer in the large view`} title="Open the large view" />}
 
@@ -295,9 +320,10 @@ export function ComputerScreen({ bot, variant, initialMode = 'watch', hint, paus
           <div className="screen__chin">
             <span className="screen__chin-text" role="status">
               <i className="screen__ping" aria-hidden />
-              <span>{hint || 'You’re driving'}</span>
+              <span title={note ?? undefined}>{note || hint || 'You’re driving'}</span>
             </span>
-            <span className="screen__chin-actions">
+            <div className="screen__chin-actions">
+              <RemoteClipboard paste={pasteText} enabled={pasteEnabled} />
               {canFullscreen && (
                 <button type="button" className="screen__chin-icon" onClick={toggleFullscreen} aria-label={fullscreen ? 'Leave full screen' : 'Full screen'} title={fullscreen ? 'Leave full screen' : 'Full screen'}>
                   <Icon name={fullscreen ? 'shrink' : 'expand'} size={15} />
@@ -307,7 +333,7 @@ export function ComputerScreen({ bot, variant, initialMode = 'watch', hint, paus
                 <BotAvatarFor bot={bot} size={18} />
                 <span>Hand back to {bot.name}</span>
               </button>
-            </span>
+            </div>
           </div>
         )}
       </div>
@@ -323,12 +349,9 @@ export function ComputerViewer() {
   const hint = useStore((s) => s.viewerHint);
   const set = useStore((s) => s.set);
   const [mode, setMode] = useState<ScreenMode>(initialMode);
-  const [conn, setConn] = useState<Conn>('idle');
   const [transferPath, setTransferPath] = useState('');
   const [transferNote, setTransferNote] = useState('');
-  const rfbRef = useRef<RFBType | null>(null);
   const botId = bot?.id;
-  const running = computer?.status === 'running';
 
   const close = useCallback(() => {
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -391,15 +414,12 @@ export function ComputerViewer() {
         </button>
       </div>
       <details className="viewer__tools">
-        <summary>Files & clipboard</summary>
+        <summary>Files</summary>
         <div className="viewer__transfers">
           <label>Upload to workspace <input aria-label="Upload desktop file" type="file" onChange={(e) => { const f = e.target.files?.[0]; if (f) void uploadDesktop(f); }} /></label>
           <input aria-label="Desktop file path" placeholder="Relative workspace file path" value={transferPath} onChange={(e) => setTransferPath(e.target.value)} />
           <button type="button" disabled={!transferPath.trim()} onClick={() => void downloadDesktop()}>Download file</button>
           {transferNote && <span role="status">{transferNote}</span>}
-        </div>
-        <div className="viewer__transfers">
-          <RemoteClipboard session={rfbRef.current} enabled={mode === 'control' && conn === 'connected' && running} />
         </div>
       </details>
       <div className="viewer__stage">
@@ -410,8 +430,6 @@ export function ComputerViewer() {
           initialMode={initialMode}
           hint={hint}
           onModeChange={onModeChange}
-          onConnChange={setConn}
-          sessionRef={rfbRef}
         />
       </div>
     </div>

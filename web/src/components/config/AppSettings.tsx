@@ -1,6 +1,8 @@
 import { SharedMemoryPanel } from './SharedMemoryPanel';
 import { AccountConnections } from './AccountConnections';
+import { ConnectorAccounts } from './ConnectorAccounts';
 import { ModelRankings } from './ModelRankings';
+import { ServerUsagePanel } from './ServerUsagePanel';
 import { DownloadButton } from '../DownloadButton';
 
 import { useCallback, useEffect, useState } from 'react';
@@ -9,10 +11,10 @@ import type { Bot, PermissionMode, Toolkit } from '@shared/types';
 import { PERMISSION_MODE_HINT, PERMISSION_MODE_LABEL, PERMISSION_MODE_OPTIONS } from '../../lib/permissionModes';
 import { MEMORY_BACKEND_LABEL, MEMORY_BACKEND_OPTIONS, normalizeMemoryBackend } from '../../lib/memoryBackends';
 import { BotAvatarFor } from '../../avatar/BotAvatar';
-import { configApi, type ComputerDetails, type ConnectorStatus, type GoogleAccountSummary, type GoogleStatus, type PrivacyPatch, type PrivacyPayload, type SharingProvider, type WebSearchProvider } from '../../lib/configApi';
+import { configApi, type ComputerDetails, type ConnectorKind, type ConnectorStatus, type GoogleAccountSummary, type GoogleStatus, type PrivacyPatch, type PrivacyPayload, type SharingProvider } from '../../lib/configApi';
 import { useStore } from '../../store';
 import { relativeShort } from '../../lib/time';
-import { useConfigUI, type AppSection, type Theme } from '../../configStore';
+import { useConfigUI, type AppSection, type BuiltInAppId, type Theme } from '../../configStore';
 import { getTtsEngine, setTtsEngine, type TtsEngine } from '../../lib/speech';
 import { computerStatusText } from '../DetailsPanel';
 import { Icon } from '../Icon';
@@ -22,15 +24,16 @@ import { ConfirmButton, Field, Switch, Segmented } from './ui';
 import { useSuggestedPromptsEnabled } from '../../lib/quickActions';
 
 
-const SECTIONS: { id: AppSection; label: string }[] = [
-  { id: 'general', label: 'General' },
-  { id: 'models', label: 'AI models' },
-  { id: 'connectors', label: 'Connections' },
-  { id: 'computer', label: 'Computer' },
-  { id: 'permissions', label: 'Permissions' },
-  { id: 'apps', label: 'Connected apps' },
-  { id: 'privacy', label: 'Privacy' },
-  { id: 'account', label: 'Account' },
+const SECTIONS: { id: AppSection; label: string; keywords?: string }[] = [
+  { id: 'general', label: 'General', keywords: 'theme voice notifications' },
+  { id: 'mac', label: 'Mac Control', keywords: 'mac control companion background cursor cua driver apple desktop screen click type apps bots' },
+  { id: 'models', label: 'AI models', keywords: 'chatgpt gemini claude llm rankings memory' },
+  { id: 'connectors', label: 'Connections', keywords: 'email gmail github calendar web search oauth' },
+  { id: 'computer', label: 'Computer', keywords: 'oracle server ram ssd disk storage usage graph history desktop screen wake sleep' },
+  { id: 'permissions', label: 'Permissions', keywords: 'action gate approval allow risky' },
+  { id: 'apps', label: 'Connected apps', keywords: 'composio catalog integrations' },
+  { id: 'privacy', label: 'Privacy', keywords: 'incognito redact export delete retention vault' },
+  { id: 'account', label: 'Account', keywords: 'sign out logout backup' },
 ];
 
 /** Full-window settings page, opened from the account menu. */
@@ -39,7 +42,10 @@ export function AppSettings() {
   const close = useConfigUI((s) => s.closeAppSettings);
   const open = useConfigUI((s) => s.openAppSettings);
   const [settingsSearch, setSettingsSearch] = useState('');
-  const matchingSections = SECTIONS.filter(s => s.label.toLowerCase().includes(settingsSearch.trim().toLowerCase()));
+  const q = settingsSearch.trim().toLowerCase();
+  const matchingSections = SECTIONS.filter(
+    (s) => s.label.toLowerCase().includes(q) || (s.keywords && s.keywords.includes(q)),
+  );
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !document.querySelector('.modal-root')) { e.preventDefault(); close(); } };
     window.addEventListener('keydown', k);
@@ -63,6 +69,7 @@ export function AppSettings() {
         <button type="button" className="app-settings__close icon-btn" onClick={close} aria-label="Close settings" title="Close (Esc)"><Icon name="close" opacity={0.8} /></button>
         <div className="app-settings__page">
           {section === 'general' && <GeneralSection />}
+          {section === 'mac' && <MacControlSection />}
           {section === 'models' && <ModelsSection />}
           {section === 'connectors' && <ConnectorsSection />}
           {section === 'computer' && <ComputerSection />}
@@ -77,148 +84,73 @@ export function AppSettings() {
   );
 }
 
-function ConnectorsSection() {
+const SETUP_APPS: { id: BuiltInAppId; kind?: ConnectorKind; name: string; logo: string; description: string }[] = [
+  { id: 'email', kind: 'email', name: 'Gmail & email', logo: '/assets/apps/gmail.svg', description: 'Read inboxes, draft messages, and send with approval.' },
+  { id: 'github', kind: 'github', name: 'GitHub', logo: '/assets/apps/github.svg', description: 'Work with repositories, issues, and pull requests.' },
+  { id: 'calendar', kind: 'calendar', name: 'Calendar', logo: '/assets/apps/calendar.svg', description: 'Read events from a private calendar link.' },
+  { id: 'google', name: 'Google Workspace', logo: '/assets/apps/google-workspace.svg', description: 'Sign in to connect Gmail and Google Calendar.' },
+  { id: 'webSearch', kind: 'web_search', name: 'Web Search', logo: '/assets/apps/web-search.svg', description: 'Connect Tavily, Serper, Brave Search, or SearXNG.' },
+];
+
+function ConnectorsSection({ appPicker = false }: { appPicker?: boolean }) {
+  const appSetupTarget = useConfigUI((s) => s.appSetupTarget);
+  const clearAppSetupTarget = useConfigUI((s) => s.clearAppSetupTarget);
+  const [selectedApp, setSelectedApp] = useState<BuiltInAppId | null>(() => (appPicker ? appSetupTarget : null));
   const [status, setStatus] = useState<ConnectorStatus | null>(null);
-  const [calendarUrl, setCalendarUrl] = useState('');
-  const [email, setEmail] = useState({ email: '', imapHost: 'imap.gmail.com', imapPort: 993, smtpHost: 'smtp.gmail.com', smtpPort: 465, username: '', password: '' });
-  const [showCustomImap, setShowCustomImap] = useState(false);
-  const [webSearch, setWebSearch] = useState<{ provider: WebSearchProvider; apiKey: string; baseUrl: string }>({ provider: 'tavily', apiKey: '', baseUrl: '' });
-  const [githubToken, setGithubToken] = useState('');
-  const [busy, setBusy] = useState(false); const [note, setNote] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const load = useCallback(() => configApi.connectors().then(setStatus).catch((error) => setNote(error.message)), []);
   useEffect(() => { void load(); }, [load]);
-  const act = async (fn: () => Promise<ConnectorStatus>, success: string) => { setBusy(true); setNote(null); try { setStatus(await fn()); setCalendarUrl(''); setEmail((value) => ({ ...value, password: '' })); setWebSearch((value) => ({ ...value, apiKey: '' })); setGithubToken(''); setNote(success); } catch (error) { setNote((error as Error).message); } finally { setBusy(false); } };
-  const wsProviderLabel = (p?: WebSearchProvider | null) =>
-    p === 'tavily' ? 'Tavily' : p === 'serper' ? 'Serper (Google)' : p === 'brave' ? 'Brave Search' : p === 'searxng' ? 'SearXNG' : 'DuckDuckGo';
-  const wsReady = webSearch.provider === 'searxng' ? !!webSearch.baseUrl.trim() : webSearch.apiKey.trim().length >= 8;
-  const emailConnected = !!(status?.email.configured && status.email.enabled) || !!(status?.google?.connected && status.google.gmail);
+  useEffect(() => {
+    if (!appPicker || !appSetupTarget) return;
+    setSelectedApp(appSetupTarget);
+    clearAppSetupTarget();
+  }, [appPicker, appSetupTarget, clearAppSetupTarget]);
+
+  const selectedEntry = SETUP_APPS.find((a) => a.id === selectedApp);
   return <>
-    <PageHead title="Connections" sub="Connect Web Search and Gmail in under a minute. Sending emails still always asks for your approval." />
-    <AiModelsLink compact />
-    <section className="cfg-section"><div className="cfg-section__label">Web Search (Tavily / Serper / Brave)</div><div className="cfg-card connector-form">
-      {status?.webSearch?.configured ? (
-        <div className="cfg-row">
-          <div className="cfg-row__text">
-            <div className="cfg-row__title">{wsProviderLabel(status.webSearch.provider)} connected{status.webSearch.source === 'env' ? ' (server env)' : ''}</div>
-            <div className="cfg-row__sub">Used by all assistants for <code>search_web</code> with recency filtering (e.g. last 7 days). Encrypted at rest.</div>
-          </div>
-          {status.webSearch.source === 'ui' && (
-            <Switch on={status.webSearch.enabled} disabled={busy} label="Turn on web search" onChange={(enabled) => void act(() => configApi.toggleConnector('web_search', enabled), enabled ? 'Web Search turned on.' : 'Web Search turned off.')} />
-          )}
-          <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={() => void (async () => { setBusy(true); setNote(null); try { const result = await configApi.testWebSearch(); setNote(`Web Search works (${result.provider}). Returned ${result.results} result(s).`); } catch (error) { setNote((error as Error).message); } finally { setBusy(false); } })()}>Test</button>
-          {status.webSearch.source === 'ui' && (
-            <ConfirmButton disabled={busy} confirmLabel="Delete" onConfirm={async () => { await configApi.deleteConnector('web_search'); await load(); }}>Remove</ConfirmButton>
-          )}
+    {appPicker ? (
+      <section className="cfg-section" aria-label="Available app connections">
+        <div className="cfg-card">
+          {SETUP_APPS.map((app) => {
+            const connection = status?.[app.id];
+            const connected = !!(connection && ('connected' in connection ? connection.connected : connection.enabled));
+            return (
+              <div className="cfg-row" key={app.id}>
+                <ToolkitLogo name={app.name} logo={app.logo} size={32} radius={8} />
+                <div className="cfg-row__text">
+                  <div className="cfg-row__title">{app.name}</div>
+                  <div className="cfg-row__sub">{app.description}</div>
+                </div>
+                {connected && <span className="cfg-chip">Connected</span>}
+                <button type="button" className="cfg-btn cfg-btn--secondary" aria-label={`${connected ? 'Manage' : 'Set up'} ${app.name}`}
+                  aria-expanded={selectedApp === app.id} aria-controls={selectedApp === app.id ? 'connected-app-setup' : undefined}
+                  onClick={() => setSelectedApp((current) => current === app.id ? null : app.id)}>
+                  {selectedApp === app.id ? 'Hide' : connected ? 'Manage' : 'Set up'}
+                </button>
+              </div>
+            );
+          })}
         </div>
-      ) : null}
-      <details className="connection-setup" open={!status?.webSearch?.configured}>
-        <summary>{status?.webSearch?.configured ? 'Change Web Search API key' : 'Paste your Tavily / Serper / Brave API key'}</summary>
-        <p className="cfg-field__hint" style={{ marginBottom: 8 }}>
-          Gives every assistant reliable web search from the cloud server (including last-7-days filtering). Encrypted with AES-256-GCM before saving.
-        </p>
-        <div className="cfg-grid">
-          <Field label="Provider">
-            <select className="text-input" value={webSearch.provider} onChange={(e) => setWebSearch((prev) => ({ ...prev, provider: e.target.value as WebSearchProvider }))}>
-              <option value="tavily">Tavily (1,000 free / month)</option>
-              <option value="serper">Serper.dev (Google Search)</option>
-              <option value="brave">Brave Search API</option>
-              <option value="searxng">Custom SearXNG URL</option>
-            </select>
-          </Field>
-          {webSearch.provider === 'searxng' ? (
-            <Field label="SearXNG URL">
-              <input className="text-input" type="url" autoComplete="off" value={webSearch.baseUrl} onChange={(e) => setWebSearch((prev) => ({ ...prev, baseUrl: e.target.value }))} placeholder="https://search.example.com" />
-            </Field>
-          ) : (
-            <Field label="API key" hint={webSearch.provider === 'tavily' ? 'Starts with tvly-…' : 'Paste your API key.'}>
-              <input className="text-input" type="password" autoComplete="off" value={webSearch.apiKey} onChange={(e) => setWebSearch((prev) => ({ ...prev, apiKey: e.target.value }))} placeholder={webSearch.provider === 'tavily' ? 'tvly-...' : 'API key'} />
-            </Field>
-          )}
-        </div>
-        <div className="cfg-row" style={{ gap: 8, marginTop: 8 }}>
-          <button type="button" className="cfg-btn cfg-btn--primary connector-save" disabled={busy || !wsReady} onClick={() => void act(() => configApi.saveWebSearch(webSearch.provider === 'searxng' ? { provider: 'searxng', baseUrl: webSearch.baseUrl.trim() } : { provider: webSearch.provider, apiKey: webSearch.apiKey.trim() }), `${wsProviderLabel(webSearch.provider)} saved and turned on.`)}>Save</button>
-          <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy || !wsReady} onClick={() => void (async () => { setBusy(true); setNote(null); try { const result = await configApi.testWebSearch(webSearch.provider === 'searxng' ? { provider: 'searxng', baseUrl: webSearch.baseUrl.trim() } : { provider: webSearch.provider, apiKey: webSearch.apiKey.trim() }); setNote(`Key works (${result.provider}). Returned ${result.results} result(s).`); } catch (error) { setNote((error as Error).message); } finally { setBusy(false); } })()}>Test key</button>
-        </div>
-      </details>
-    </div></section>
-    <section className="cfg-section"><div className="cfg-section__label">Gmail (Easy 30-second setup)</div><div className="cfg-card connector-form">
-      {status?.email.configured ? <div className="cfg-row"><div className="cfg-row__text"><div className="cfg-row__title">{status.email.address}</div><div className="cfg-row__sub">Reads Inbox &amp; Sent, saves real Gmail drafts (with CV/PDF attachments), and sends only after your approval. Never expires.</div></div><Switch on={status.email.enabled} disabled={busy} label="Turn on email" onChange={(enabled) => void act(() => configApi.toggleConnector('email', enabled), enabled ? 'Gmail turned on.' : 'Gmail turned off.')} /><button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={() => void (async () => { setBusy(true); setNote(null); try { const result = await configApi.testEmail(); setNote(`Gmail connected for ${result.address}. Inbox has ${result.inbox} message(s).`); } catch (error) { setNote((error as Error).message); } finally { setBusy(false); } })()}>Test</button><ConfirmButton disabled={busy} confirmLabel="Delete" onConfirm={async () => { await configApi.deleteConnector('email'); await load(); }}>Remove</ConfirmButton></div> : null}
-      <details className="connection-setup" open={!emailConnected}>
-        <summary>{status?.email.configured ? 'Change Gmail / email setup' : 'Connect Gmail in 2 steps (no Google Cloud needed)'}</summary>
-        <p className="cfg-field__hint" style={{ marginBottom: 10 }}>
-          <b>Step 1:</b> Open <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer noopener">Google App Passwords ↗</a>, type <code>My Assistants</code>, click <b>Create</b>, and copy the 16-letter code. (Requires Google 2-Step Verification; never expires.)
-        </p>
-        <div className="cfg-row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
-          <a className="cfg-btn cfg-btn--secondary" href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer noopener">1. Get 16-letter Gmail App Password ↗</a>
-        </div>
-        <div className="cfg-grid">
-          <Field label="Gmail address"><input className="text-input" type="email" placeholder="you@gmail.com" value={email.email} onChange={(e) => { const v = e.target.value; setEmail((prev) => ({ ...prev, email: v, username: !showCustomImap || !prev.username || prev.username === prev.email ? v : prev.username })); }} /></Field>
-          <Field label="16-letter App Password" hint="Spaces are stripped automatically. Encrypted at rest."><input className="text-input" type="password" autoComplete="new-password" placeholder="xxxx xxxx xxxx xxxx" value={email.password} onChange={(e) => setEmail({ ...email, password: e.target.value })} /></Field>
-          {showCustomImap && <Field label="Username"><input className="text-input" autoComplete="username" value={email.username} onChange={(e) => setEmail({ ...email, username: e.target.value })} /></Field>}
-          {showCustomImap && <Field label="IMAP host"><input className="text-input" value={email.imapHost} onChange={(e) => setEmail({ ...email, imapHost: e.target.value })} placeholder="imap.gmail.com" /></Field>}
-          {showCustomImap && <Field label="IMAP port"><input className="text-input" type="number" value={email.imapPort} onChange={(e) => setEmail({ ...email, imapPort: Number(e.target.value) })} /></Field>}
-          {showCustomImap && <Field label="SMTP host"><input className="text-input" value={email.smtpHost} onChange={(e) => setEmail({ ...email, smtpHost: e.target.value })} placeholder="smtp.gmail.com" /></Field>}
-          {showCustomImap && <Field label="SMTP port"><input className="text-input" type="number" value={email.smtpPort} onChange={(e) => setEmail({ ...email, smtpPort: Number(e.target.value) })} /></Field>}
-        </div>
-        <div className="cfg-row" style={{ gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-          <button type="button" className="cfg-btn cfg-btn--primary connector-save" disabled={busy || !email.email.trim() || !email.password.trim()} onClick={() => void act(() => configApi.saveEmail({
-            ...email,
-            email: email.email.trim(),
-            imapHost: (showCustomImap ? email.imapHost : 'imap.gmail.com').trim(),
-            imapPort: showCustomImap ? email.imapPort : 993,
-            smtpHost: (showCustomImap ? email.smtpHost : 'smtp.gmail.com').trim(),
-            smtpPort: showCustomImap ? email.smtpPort : 465,
-            username: (showCustomImap && email.username.trim() ? email.username : email.email).trim(),
-            password: showCustomImap ? email.password : email.password.replace(/\s+/g, ''),
-            verify: true,
-          }), 'Gmail verified, saved, and turned on!')}>2. Connect Gmail</button>
-          <button type="button" className="cfg-btn cfg-btn--secondary" onClick={() => setShowCustomImap((v) => !v)}>{showCustomImap ? 'Use simple Gmail mode' : 'Other email provider (custom IMAP/SMTP)'}</button>
-        </div>
-      </details>
-    </div></section>
-    <section className="cfg-section"><div className="cfg-section__label">GitHub (Repos, Code, Issues &amp; PRs)</div><div className="cfg-card connector-form">
-      {status?.github?.configured ? (
-        <div className="cfg-row">
-          <div className="cfg-row__text">
-            <div className="cfg-row__title">{status.github.login ? `@${status.github.login}` : 'GitHub connected'}</div>
-            <div className="cfg-row__sub">Assistants can read repos, code, commits, CI runs, issues &amp; PRs 24/7. Creating issues or commenting always asks for approval.</div>
-          </div>
-          <Switch on={status.github.enabled} disabled={busy} label="Turn on GitHub" onChange={(enabled) => void act(() => configApi.toggleConnector('github', enabled), enabled ? 'GitHub turned on.' : 'GitHub turned off.')} />
-          <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={() => void (async () => { setBusy(true); setNote(null); try { const r = await configApi.testGitHub(); setNote(`GitHub works as @${r.login} (${r.publicRepos} public, ${r.privateRepos} private repos).`); } catch (error) { setNote((error as Error).message); } finally { setBusy(false); } })()}>Test</button>
-          <ConfirmButton disabled={busy} confirmLabel="Delete" onConfirm={async () => { await configApi.deleteConnector('github'); await load(); }}>Remove</ConfirmButton>
-        </div>
-      ) : null}
-      <details className="connection-setup" open={!status?.github?.configured}>
-        <summary>{status?.github?.configured ? 'Replace GitHub token' : 'Connect GitHub in 1 step'}</summary>
-        <p className="cfg-field__hint" style={{ marginBottom: 10 }}>
-          Click below to generate a Personal Access Token (<code>repo</code> + <code>read:user</code> pre-selected), then paste it here. Encrypted at rest.
-        </p>
-        <div className="cfg-row" style={{ gap: 8, marginBottom: 10, flexWrap: 'wrap' }}>
-          <a className="cfg-btn cfg-btn--secondary" href="https://github.com/settings/tokens/new?description=My+Assistants&scopes=repo,read:user" target="_blank" rel="noreferrer noopener">1. Create GitHub Token ↗</a>
-        </div>
-        <Field label="Personal Access Token" hint="Starts with ghp_… or github_pat_….">
-          <input className="text-input" type="password" autoComplete="off" value={githubToken} onChange={(e) => setGithubToken(e.target.value)} placeholder="ghp_... or github_pat_..." />
-        </Field>
-        <div className="cfg-row" style={{ gap: 8, marginTop: 8 }}>
-          <button type="button" className="cfg-btn cfg-btn--primary connector-save" disabled={busy || githubToken.trim().length < 10} onClick={() => void act(() => configApi.saveGitHub(githubToken.trim()), 'GitHub verified, saved, and turned on!')}>2. Connect GitHub</button>
-          <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy || githubToken.trim().length < 10} onClick={() => void (async () => { setBusy(true); setNote(null); try { const r = await configApi.testGitHub(githubToken.trim()); setNote(`Token works as @${r.login} (${r.publicRepos} public, ${r.privateRepos} private repos).`); } catch (error) { setNote((error as Error).message); } finally { setBusy(false); } })()}>Test token</button>
-        </div>
-      </details>
-    </div></section>
-    <section className="cfg-section"><div className="cfg-section__label">Calendar (ICS, read-only subscription)</div><div className="cfg-card connector-form">
-      {status?.calendar.configured ? <div className="cfg-row"><div className="cfg-row__text"><div className="cfg-row__title">Calendar set up</div><div className="cfg-row__sub">Used by the agenda tool. The ICS URL is a read-only subscription. New events created after an in-app approval are saved on this server and as a downloadable .ics file you can import.</div></div><Switch on={status.calendar.enabled} disabled={busy} label="Turn on calendar" onChange={(enabled) => void act(() => configApi.toggleConnector('calendar', enabled), enabled ? 'Calendar turned on.' : 'Calendar turned off.')} /><button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={() => void (async () => { setBusy(true); setNote(null); try { const result = await configApi.testCalendar(); setNote(`Calendar is reachable. ${result.events} upcoming event(s).`); } catch (error) { setNote((error as Error).message); } finally { setBusy(false); } })()}>Test</button><ConfirmButton disabled={busy} confirmLabel="Delete" onConfirm={async () => { await configApi.deleteConnector('calendar'); await load(); }}>Remove</ConfirmButton></div> : null}
-      <details className="connection-setup"><summary>{status?.calendar.configured ? 'Change calendar setup' : 'Set up a calendar link (no OAuth needed)'}</summary>
-      <p className="cfg-field__hint" style={{ marginBottom: 8 }}>
-        Quickest read-only option: open <a href="https://calendar.google.com/calendar/u/0/r/settings" target="_blank" rel="noreferrer noopener">Google Calendar Settings ↗</a> → click your calendar on the left → <b>Integrate calendar</b> → copy <b>Secret address in iCal format</b>.
-      </p>
-      <Field label={status?.calendar.configured ? 'Replace private URL' : 'Private ICS URL'} hint="HTTPS only. Works with Google Calendar, Apple iCloud, and Outlook private ICS links."><input className="text-input" type="password" autoComplete="off" value={calendarUrl} onChange={(event) => setCalendarUrl(event.target.value.trim())} placeholder="https://calendar.google.com/calendar/ical/…/basic.ics" /></Field>
-      <div className="cfg-row" style={{ gap: 8, marginTop: 8 }}>
-        <button type="button" className="cfg-btn cfg-btn--primary connector-save" disabled={busy || !calendarUrl.trim()} onClick={() => void act(() => configApi.saveCalendar(calendarUrl.trim()), 'Calendar saved and turned on.')}>Save</button>
-        <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy || !calendarUrl.trim()} onClick={() => void (async () => { setBusy(true); setNote(null); try { const result = await configApi.testCalendar(calendarUrl.trim()); setNote(`This URL works. ${result.events} upcoming event(s).`); } catch (error) { setNote((error as Error).message); } finally { setBusy(false); } })()}>Test URL</button>
-      </div>
-    </details></div></section>
-    <GoogleConnectCard onChange={() => void load()} />
-    {note ? <div className="cfg-field__hint" role="status">{note}</div> : null}
+      </section>
+    ) : <>
+      <PageHead title="Connections" sub="Connect Web Search, Email, GitHub, and Calendar. Sending emails still always asks for your approval." />
+      <AiModelsLink compact />
+    </>}
+    <div id={appPicker ? 'connected-app-setup' : undefined} className="connector-setups">
+      {appPicker ? (
+        selectedEntry ? (
+          selectedEntry.kind
+            ? <ConnectorAccounts key={selectedEntry.kind} onlyKind={selectedEntry.kind} autoOpenWhenEmpty onStatusChange={setStatus} />
+            : <GoogleConnectCard onChange={load} />
+        ) : null
+      ) : (
+        <>
+          <ConnectorAccounts onStatusChange={setStatus} />
+          <GoogleConnectCard onChange={load} />
+        </>
+      )}
+      {note ? <div className="cfg-field__hint" role="status">{note}</div> : null}
+    </div>
   </>;
 }
 
@@ -230,10 +162,11 @@ function googleTokenBadge(status: Pick<GoogleAccountSummary, 'daysRemaining' | '
   return { label, tone: status.needsReconnect ? 'warn' : 'muted' };
 }
 
-/** Gmail + Google Calendar through the owner's own free Google Cloud OAuth client. Supports multiple Google accounts. */
+/** Gmail + Google Calendar through one or more Google Cloud OAuth clients. Supports multiple Google accounts and OAuth clients. */
 function GoogleConnectCard({ onChange }: { onChange: () => void }) {
   const [status, setStatus] = useState<GoogleStatus | null>(null);
-  const [form, setForm] = useState({ clientId: '', clientSecret: '' });
+  const [form, setForm] = useState({ label: '', clientId: '', clientSecret: '' });
+  const [selectedClientId, setSelectedClientId] = useState<string>('');
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [authUrl, setAuthUrl] = useState<string | null>(null);
@@ -279,8 +212,13 @@ function GoogleConnectCard({ onChange }: { onChange: () => void }) {
   const run = async (fn: () => Promise<unknown>) => { setBusy(true); setNote(null); try { await fn(); await load(); } catch (e) { setNote((e as Error).message); } finally { setBusy(false); } };
   const copy = (text: string) => { void navigator.clipboard?.writeText(text).then(() => setNote('Redirect URI copied.')).catch(() => setNote(text)); };
   const redirect = status?.redirectUri ?? `${location.origin}/api/google/oauth/callback`;
+  const clients = status?.clients ?? [];
+  const defaultClient = clients.find((c) => c.isDefault) ?? clients[0];
+  const activeClientId = clients.some((c) => c.id === selectedClientId) ? selectedClientId : (defaultClient?.id ?? '');
+  const clientLabel = (id: string | null) => clients.find((c) => c.id === id)?.label ?? null;
   const accounts: GoogleAccountSummary[] = status?.accounts ?? (status?.connected ? [{
     id: 'primary',
+    clientId: null,
     email: status.email ?? 'Google account',
     isPrimary: true,
     connectedAt: status.connectedAt,
@@ -293,7 +231,7 @@ function GoogleConnectCard({ onChange }: { onChange: () => void }) {
     calendar: status.calendar,
   }] : []);
 
-  const startSignIn = async (loginHint?: string) => {
+  const startSignIn = async (opts: { loginHint?: string; accountId?: string; clientId?: string } = {}) => {
     // Open popup synchronously inside user click so Safari/Chrome don't block it.
     const w = 520;
     const h = 660;
@@ -303,7 +241,8 @@ function GoogleConnectCard({ onChange }: { onChange: () => void }) {
     setBusy(true);
     setNote(null);
     try {
-      const { url } = await configApi.googleStart(loginHint);
+      const clientId = opts.clientId ?? (activeClientId || undefined);
+      const { url } = await configApi.googleStart({ ...opts, ...(clientId ? { clientId } : {}) });
       setAuthUrl(url);
       if (popup && !popup.closed) {
         popup.location.href = url;
@@ -321,20 +260,22 @@ function GoogleConnectCard({ onChange }: { onChange: () => void }) {
     if (!file) return;
     const text = await file.text();
     await run(async () => {
-      await configApi.googleSaveClientJson(text);
+      await configApi.googleSaveClientJson(text, form.label.trim() || undefined);
+      setForm((prev) => ({ ...prev, label: '' }));
       setNote('OAuth client JSON imported (encrypted). Click “Sign in with Google” to connect your Gmail & Calendar.');
     });
   };
 
   return (
-    <section className="cfg-section">
-      <div className="cfg-section__label">Google Cloud OAuth (Advanced · Calendar + Multi-Gmail)</div>
+    <section className="cfg-section" id="google-oauth-connections">
+      <div className="cfg-section__label">Google Cloud OAuth (Calendar + Multi-Gmail)</div>
       <div className="cfg-card connector-form">
-        <div className="cfg-chip cfg-chip--muted" style={{ marginBottom: 8 }}>Optional — use Gmail App Password above for the fastest setup</div>
+        <div className="cfg-chip cfg-chip--muted" style={{ marginBottom: 8 }}>Optional — use Email accounts above for App Password or Microsoft sign-in</div>
         {accounts.length > 0 ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 12 }}>
             {accounts.map((acct) => {
               const badge = googleTokenBadge(acct);
+              const viaClient = clients.length > 1 ? clientLabel(acct.clientId) : null;
               return (
                 <div key={acct.id} style={{ borderBottom: '1px solid var(--border-subtle, rgba(255,255,255,0.08))', paddingBottom: 10 }}>
                   <div className="cfg-row" style={{ gap: 8, flexWrap: 'wrap' }}>
@@ -345,7 +286,7 @@ function GoogleConnectCard({ onChange }: { onChange: () => void }) {
                         {badge ? <span className={`cfg-chip cfg-chip--${badge.tone}`}>{badge.label}</span> : null}
                       </div>
                       <div className="cfg-row__sub">
-                        {[acct.gmail && 'Gmail (read, search, drafts)', acct.calendar && 'Google Calendar'].filter(Boolean).join(' · ')}
+                        {[acct.gmail && 'Gmail (read, search, drafts)', acct.calendar && 'Google Calendar', viaClient && `Client: ${viaClient}`].filter(Boolean).join(' · ')}
                       </div>
                     </div>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -353,7 +294,7 @@ function GoogleConnectCard({ onChange }: { onChange: () => void }) {
                         <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={() => void run(async () => { await configApi.googleSetPrimary(acct.id); setNote(`${acct.email} is now your primary Gmail & Calendar.`); onChange(); })}>Make primary</button>
                       ) : null}
                       <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={() => void run(async () => { const r = await configApi.googleTest(acct.id); setNote(`Google works for ${r.email ?? acct.email}.${r.gmail != null ? ` Gmail: ${r.gmail} message(s).` : ''}${r.calendar != null ? ` Calendar: ${r.calendar} event(s) in the next 7 days.` : ''}`); })}>Test</button>
-                      <button type="button" className={acct.needsReconnect ? 'cfg-btn cfg-btn--primary' : 'cfg-btn cfg-btn--secondary'} disabled={busy || !status?.clientConfigured} onClick={() => void startSignIn(acct.email)}>Reconnect</button>
+                      <button type="button" className={acct.needsReconnect ? 'cfg-btn cfg-btn--primary' : 'cfg-btn cfg-btn--secondary'} disabled={busy || !status?.clientConfigured} onClick={() => void startSignIn({ loginHint: acct.email, accountId: acct.id, clientId: acct.clientId ?? undefined })}>Reconnect</button>
                       <ConfirmButton disabled={busy} confirmLabel="Disconnect" onConfirm={async () => { await run(async () => { await configApi.googleDisconnectAccount(acct.id); setNote(`Disconnected ${acct.email}.`); onChange(); }); }}>Disconnect</ConfirmButton>
                     </div>
                   </div>
@@ -364,10 +305,15 @@ function GoogleConnectCard({ onChange }: { onChange: () => void }) {
         ) : null}
         <div className="connection-summary">
           <strong>{accounts.length > 0 ? `${accounts.length} Google account${accounts.length > 1 ? 's' : ''} connected` : status?.clientConfigured ? 'Ready to sign in' : 'Connect Gmail & Calendar'}</strong>
-          <p>{accounts.length > 0 ? 'Reading email and checking your agenda automatically merges all connected Gmail & Calendar accounts. Sending and creating events uses your Primary account.' : 'Connect one or more Google accounts for Gmail and Calendar. Sending and new events keep their existing approval rules.'}</p>
+          <p>{accounts.length > 0 ? 'Reading email and checking your agenda automatically merges all connected Gmail & Calendar accounts. Sending and creating events uses your Primary account.' : 'Connect one or more Google accounts (and OAuth clients) for Gmail and Calendar. Sending and new events keep their existing approval rules.'}</p>
         </div>
         {status?.clientConfigured ? (
           <div className="cfg-row" style={{ gap: 8, marginBottom: 8, flexWrap: 'wrap' }}>
+            {clients.length > 1 ? (
+              <select className="text-input" aria-label="Google OAuth client" style={{ width: 'auto', minWidth: 180 }} value={activeClientId} onChange={(e) => setSelectedClientId(e.target.value)}>
+                {clients.map((c) => <option key={c.id} value={c.id}>{c.label}{c.isDefault ? ' (default)' : ''}</option>)}
+              </select>
+            ) : null}
             <button type="button" className="cfg-btn cfg-btn--primary" disabled={busy} onClick={() => void startSignIn()}>
               {accounts.length > 0 ? '+ Add another Gmail & Calendar' : 'Sign in with Google'}
             </button>
@@ -380,28 +326,49 @@ function GoogleConnectCard({ onChange }: { onChange: () => void }) {
           </p>
         ) : null}
         <details className="advanced-settings google-advanced">
-          <summary>{status?.clientConfigured ? 'OAuth client settings' : 'Advanced: set up Google Cloud OAuth client'}</summary>
+          <summary>{clients.length > 0 ? `OAuth clients (${clients.length})` : 'Advanced: set up Google Cloud OAuth client'}</summary>
+          {clients.length > 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, margin: '10px 0' }}>
+              {clients.map((c) => (
+                <div className="connector-account" key={c.id}>
+                  <div className="connector-account__header">
+                    <div className="cfg-row__text">
+                      <div className="cfg-row__title">{c.label}</div>
+                      <div className="cfg-row__sub">{c.clientIdHint}{c.source === 'env' ? ' · Server settings' : ''}</div>
+                    </div>
+                    {c.isDefault ? <span className="cfg-chip cfg-chip--muted">Default</span> : null}
+                  </div>
+                  <div className="connector-actions">
+                    {!c.isDefault ? (
+                      <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={() => void run(async () => { await configApi.googleDefaultClient(c.id); setNote(`${c.label} is now the default OAuth client.`); })}>Make default</button>
+                    ) : null}
+                    <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={() => void startSignIn({ clientId: c.id })}>Sign in with this client</button>
+                    {c.source === 'ui' ? (
+                      <ConfirmButton disabled={busy} confirmLabel="Remove client" onConfirm={async () => { await run(async () => { await configApi.googleRemoveClient(c.id); setNote(`Removed ${c.label}.`); onChange(); }); }}>Remove</ConfirmButton>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : null}
           <ol className="cfg-field__hint" style={{ paddingLeft: 18 }}>
             <li>Open <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer noopener">Google Cloud Credentials ↗</a> (enable <a href="https://console.cloud.google.com/apis/library/gmail.googleapis.com" target="_blank" rel="noreferrer noopener">Gmail API</a> and <a href="https://console.cloud.google.com/apis/library/calendar-json.googleapis.com" target="_blank" rel="noreferrer noopener">Calendar API</a>).</li>
             <li>In <b>OAuth consent screen</b>, add every Gmail address you want to connect under <b>Test users</b>.</li>
             <li>Create a <b>Web application</b> OAuth client with Authorized redirect URI: <code>{redirect}</code> <button type="button" className="link-btn" onClick={() => copy(redirect)}>Copy</button></li>
             <li>Download the <code>client_secret_*.json</code> file and upload it below (or paste the ID &amp; secret manually).</li>
           </ol>
-          <div style={{ margin: '10px 0' }}>
+          <p className="cfg-field__hint">{status?.testingModeNote ?? 'In Testing mode, Google expires the refresh token after 7 days; click Reconnect when that happens.'}</p>
+          <div className="cfg-grid" style={{ marginTop: 10 }}>
+            <Field label="Client name (optional)" htmlFor="google-client-label"><input id="google-client-label" className="text-input" maxLength={80} value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} placeholder="Personal / Work" /></Field>
+            <Field label="Client ID" htmlFor="google-client-id"><input id="google-client-id" className="text-input" autoComplete="off" value={form.clientId} onChange={(e) => setForm({ ...form, clientId: e.target.value })} placeholder="1234-abc.apps.googleusercontent.com" /></Field>
+            <Field label="Client secret" htmlFor="google-client-secret"><input id="google-client-secret" className="text-input" type="password" autoComplete="off" value={form.clientSecret} onChange={(e) => setForm({ ...form, clientSecret: e.target.value })} placeholder="GOCSPX-…" /></Field>
+          </div>
+          <div className="cfg-row" style={{ gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy || !form.clientId.trim() || !form.clientSecret.trim()} onClick={() => void run(async () => { await configApi.googleSaveClient(form.clientId.trim(), form.clientSecret.trim(), form.label.trim() || undefined); setForm({ label: '', clientId: '', clientSecret: '' }); setNote('OAuth client saved (encrypted). Now click “Sign in with Google”.'); })}>{clients.length > 0 ? 'Add OAuth client' : 'Save client'}</button>
             <label className="cfg-btn cfg-btn--secondary" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
               Upload client_secret_*.json
               <input type="file" accept=".json,application/json" style={{ display: 'none' }} disabled={busy} onChange={(e) => { void handleClientJsonFile(e.target.files?.[0] ?? null); e.target.value = ''; }} />
             </label>
-          </div>
-          <p className="cfg-field__hint">{status?.testingModeNote ?? 'In Testing mode, Google expires the refresh token after 7 days; click Reconnect when that happens.'}</p>
-          {status?.clientConfigured ? <p className="cfg-field__hint">OAuth client: {status.clientIdHint}{status.clientSource === 'env' ? ' (from server settings)' : ''}</p> : null}
-          <div className="cfg-grid">
-            <Field label={status?.clientConfigured ? 'Replace client ID' : 'Client ID'} htmlFor="google-client-id"><input id="google-client-id" className="text-input" autoComplete="off" value={form.clientId} onChange={(e) => setForm({ ...form, clientId: e.target.value })} placeholder="1234-abc.apps.googleusercontent.com" /></Field>
-            <Field label={status?.clientConfigured ? 'Replace client secret' : 'Client secret'} htmlFor="google-client-secret"><input id="google-client-secret" className="text-input" type="password" autoComplete="off" value={form.clientSecret} onChange={(e) => setForm({ ...form, clientSecret: e.target.value })} placeholder="GOCSPX-…" /></Field>
-          </div>
-          <div className="cfg-row" style={{ gap: 8, marginTop: 8 }}>
-            <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy || !form.clientId.trim() || !form.clientSecret.trim()} onClick={() => void run(async () => { await configApi.googleSaveClient(form.clientId.trim(), form.clientSecret.trim()); setForm({ clientId: '', clientSecret: '' }); setNote('OAuth client saved (encrypted). Now click “Sign in with Google”.'); })}>Save client</button>
-            {status?.clientSource === 'ui' ? <ConfirmButton disabled={busy} confirmLabel="Remove" onConfirm={async () => { await run(async () => { await configApi.googleRemoveClient(); onChange(); }); }}>Remove client</ConfirmButton> : null}
           </div>
         </details>
         {note ? <div className="cfg-field__hint" role="status">{note}</div> : null}
@@ -541,21 +508,51 @@ const vapidBytes = (value: string) => {
   return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
 };
 
+interface NativeNotificationsBridge {
+  getStatus(): Promise<{ supported?: boolean; enabled?: boolean; permission?: string; platform?: string; error?: string }>;
+  enable(): Promise<{ enabled?: boolean; error?: string }>;
+  disable(): Promise<{ enabled?: boolean; error?: string }>;
+  sendTest(): Promise<{ ok?: boolean; error?: string }>;
+}
+
+const getNativeNotifBridge = (): NativeNotificationsBridge | null =>
+  ((window as unknown as { AssistantNativeNotifications?: NativeNotificationsBridge }).AssistantNativeNotifications) ?? null;
+
 function PushSettings() {
   const [config, setConfig] = useState<PushConfig | null>(null);
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const supported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const nativeBridge = getNativeNotifBridge();
+  const webPushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const supported = Boolean(nativeBridge) || webPushSupported;
   const refresh = useCallback(async () => {
+    if (nativeBridge) {
+      const st = await nativeBridge.getStatus();
+      setEnabled(Boolean(st?.enabled));
+      setConfig({ configured: true, publicKey: 'native', subscriptions: st?.enabled ? 1 : 0 });
+      return;
+    }
     const next = await pushRequest<PushConfig>('/push/config');
     setConfig(next);
-    if (supported) setEnabled(Boolean((await navigator.serviceWorker.ready).pushManager && await (await navigator.serviceWorker.ready).pushManager.getSubscription()));
-  }, [supported]);
-  useEffect(() => { void refresh().catch((error) => setNote((error as Error).message)); }, [refresh]);
+    if (webPushSupported) setEnabled(Boolean((await navigator.serviceWorker.ready).pushManager && await (await navigator.serviceWorker.ready).pushManager.getSubscription()));
+  }, [nativeBridge, webPushSupported]);
+  useEffect(() => {
+    void refresh().catch((error) => setNote((error as Error).message));
+    const onNativeUpdate = () => { void refresh().catch(() => {}); };
+    window.addEventListener('assistant-native-notifications-updated', onNativeUpdate);
+    return () => window.removeEventListener('assistant-native-notifications-updated', onNativeUpdate);
+  }, [refresh]);
   const activate = async () => {
     setBusy(true); setNote(null);
     try {
+      if (nativeBridge) {
+        const res = await nativeBridge.enable();
+        if (res?.error) throw new Error(res.error);
+        await refresh();
+        setNote('Notifications turned on for this device (with inline reply in the notification bar).');
+        return;
+      }
       if (!config?.publicKey) throw new Error('Notifications aren’t set up on the server.');
       const permission = await Notification.requestPermission();
       if (permission !== 'granted') throw new Error('Permission denied in this device’s settings.');
@@ -569,6 +566,11 @@ function PushSettings() {
   const deactivate = async () => {
     setBusy(true); setNote(null);
     try {
+      if (nativeBridge) {
+        await nativeBridge.disable();
+        setEnabled(false); await refresh(); setNote('Notifications turned off for this device.');
+        return;
+      }
       const subscription = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
       if (subscription) { await pushRequest('/push/subscribe', 'DELETE', { endpoint: subscription.endpoint }); await subscription.unsubscribe(); }
       setEnabled(false); await refresh(); setNote('Notifications turned off for this device.');
@@ -577,26 +579,437 @@ function PushSettings() {
   };
   const test = async () => {
     setBusy(true); setNote(null);
-    try { await pushRequest('/push/test', 'POST'); setNote('Test notification sent.'); }
+    try {
+      if (nativeBridge) {
+        const res = await nativeBridge.sendTest();
+        if (res?.error) throw new Error(res.error);
+        setNote('Test notification sent — pull down or long-press the banner to reply inline.');
+        return;
+      }
+      await pushRequest('/push/test', 'POST'); setNote('Test notification sent.');
+    }
     catch (error) { setNote((error as Error).message); }
     finally { setBusy(false); }
   };
-  return <section className="cfg-section">
+  return <section className="cfg-section" data-native-notif-upgraded="1">
     <div className="cfg-section__label">Notifications</div>
     <div className="cfg-card"><div className="cfg-row"><div className="cfg-row__text">
       <div className="cfg-row__title">Notifications on this device</div>
-      <div className="cfg-row__sub">{!supported ? 'This browser doesn’t support Web Push.' : enabled ? 'On. You’ll be notified about results, errors, approvals and reminders.' : 'Off on this device.'}</div>
+      <div className="cfg-row__sub">{!supported ? 'This browser doesn’t support Web Push.' : enabled ? (nativeBridge ? 'On. You’ll receive native banners with inline reply for messages, approvals, reminders and tasks.' : 'On. You’ll be notified about results, errors, approvals and reminders.') : 'Off on this device.'}</div>
     </div>
-      {supported && config?.configured ? <button type="button" className={`cfg-btn ${enabled ? 'cfg-btn--secondary' : 'cfg-btn--primary'}`} disabled={busy} onClick={() => void (enabled ? deactivate() : activate())}>{busy ? 'Please wait…' : enabled ? 'Turn off' : 'Turn on notifications'}</button> : null}
+      {supported && (nativeBridge || config?.configured) ? <button type="button" className={`cfg-btn ${enabled ? 'cfg-btn--secondary' : 'cfg-btn--primary'}`} disabled={busy} onClick={() => void (enabled ? deactivate() : activate())}>{busy ? 'Please wait…' : enabled ? 'Turn off' : 'Turn on notifications'}</button> : null}
       {enabled ? <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={() => void test()}>Test</button> : null}
     </div>{note ? <div className="cfg-field__hint push-note" role="status">{note}</div> : null}</div>
-    <div className="cfg-field__hint">On iPhone: with iOS 16.4 or later, open the site from its Home Screen icon, then turn this on here.</div>
+    <div className="cfg-field__hint">{nativeBridge ? 'Pull down or long-press any notification banner on iPhone (or click Reply on Mac) to answer or approve actions directly.' : 'On iPhone: with iOS 16.4 or later, open the site from its Home Screen icon, then turn this on here.'}</div>
   </section>;
 }
 
 // ---------------------------------------------------------------------------
 
 const screenLabel = (id: string) => (id === 'default' ? 'Main screen' : `Screen ${Number(id.replace('screen-', '')) - 98 || id}`);
+
+const MAC_CAPABILITY_ROWS = [
+  ['computer', 'View Mac screen & background windows', 'Required for Cua Driver window snapshots and screen viewing.'],
+  ['computer.input', 'Use Mac mouse & keyboard (background cursor)', 'Lets Bots click and type in a background window without moving your pointer.'],
+  ['apps', 'Open & quit Mac apps in the background', 'Lets Bots launch closed apps or quit running apps in the background.'],
+  ['browser', 'Open websites in Mac browser', 'Opens HTTP(S) links in your default Mac browser.'],
+  ['shell', 'Run terminal commands on Mac', 'Runs bounded shell commands on your paired Mac.'],
+  ['files.read', 'Read approved Mac folders', 'Reads files strictly inside folders you approve below.'],
+  ['files.write', 'Edit approved Mac folders', 'Creates or updates files strictly inside folders you approve below.'],
+] as const;
+
+function MacControlSection() {
+  const bots = useStore((s) => s.bots).filter((b) => b.kind !== 'room');
+  const [connected, setConnected] = useState(false);
+  const [paired, setPaired] = useState(false);
+  const [enabled, setEnabled] = useState(false);
+  const [deviceName, setDeviceName] = useState<string | null>(null);
+  const [cuaInstalled, setCuaInstalled] = useState(false);
+  const [grants, setGrants] = useState<Record<string, boolean>>({});
+  const [roots, setRoots] = useState<string[]>([]);
+  const [newRoot, setNewRoot] = useState('');
+  const [tcc, setTcc] = useState<{ accessibility?: boolean; screenRecording?: boolean; guidance?: { accessibility?: string; screenRecording?: string } } | null>(null);
+  const [pairingCode, setPairingCode] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [botBusy, setBotBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [botNote, setBotNote] = useState<string | null>(null);
+
+  const applyStatus = useCallback((status: any) => {
+    setConnected(!!status.connected);
+    setPaired(!!status.paired);
+    setEnabled(!!status.enabled);
+    setDeviceName(status.deviceName ?? null);
+    setCuaInstalled(!!status.cuaDriverInstalled);
+    setGrants(status.permissions ?? {});
+    setRoots(Array.isArray(status.roots) ? status.roots : []);
+    setTcc(status.tcc ?? null);
+  }, []);
+
+  const macCall = useCallback(async (path: string, body: unknown = {}) => {
+    const response = await fetch(`/api/mac-companion/${path}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error ?? 'Mac companion unavailable');
+    return result;
+  }, []);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const status = await macCall('status');
+      applyStatus(status);
+    } catch (e) {
+      setNote((e as Error).message);
+    }
+  }, [applyStatus, macCall]);
+
+  useEffect(() => {
+    void loadStatus();
+    const onUpdated = () => { void loadStatus(); };
+    window.addEventListener('assistant-mac-companion-updated', onUpdated);
+    return () => window.removeEventListener('assistant-mac-companion-updated', onUpdated);
+  }, [loadStatus]);
+
+  const broadcastUpdate = () => {
+    window.dispatchEvent(new Event('assistant-mac-companion-updated'));
+  };
+
+  const setMacEnabled = async (nextEnabled: boolean, nextGrants = grants, nextRoots = roots) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      let effectiveGrants = nextGrants;
+      if (nextEnabled && !nextGrants['computer'] && !nextGrants['computer.input'] && !nextGrants['apps']) {
+        effectiveGrants = {
+          ...nextGrants,
+          computer: true,
+          screenshot: true,
+          'computer.input': true,
+          input: true,
+          mouse: true,
+          keyboard: true,
+          apps: true,
+        };
+      }
+      const status = await macCall('permissions', { enabled: nextEnabled, permissions: effectiveGrants, roots: nextRoots });
+      applyStatus(status);
+      setNote(nextEnabled ? 'Mac Control enabled.' : 'Mac Control disabled.');
+      broadcastUpdate();
+    } catch (e) {
+      setNote((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleBotMacControl = async (bot: Bot, on: boolean) => {
+    setBotBusy(bot.id);
+    setBotNote(null);
+    try {
+      const { bot: next } = await configApi.updateBot(bot.id, { macControl: on });
+      useStore.setState((s) => ({ bots: s.bots.map((b) => (b.id === next.id ? next : b)) }));
+      setBotNote(`${bot.name}: Mac Control ${on ? 'allowed' : 'disabled'}.`);
+    } catch (e) {
+      setBotNote((e as Error).message);
+    } finally {
+      setBotBusy(null);
+    }
+  };
+
+  const setAllBotsMacControl = async (on: boolean) => {
+    setBotBusy('all');
+    setBotNote(null);
+    try {
+      const updated = await Promise.all(bots.map(async (b) => (await configApi.updateBot(b.id, { macControl: on })).bot));
+      const byId = new Map(updated.map((b) => [b.id, b]));
+      useStore.setState((s) => ({ bots: s.bots.map((b) => byId.get(b.id) ?? b) }));
+      setBotNote(on ? 'All Bots are now allowed to use Mac Control.' : 'Mac Control disabled for all Bots.');
+    } catch (e) {
+      setBotNote((e as Error).message);
+    } finally {
+      setBotBusy(null);
+    }
+  };
+
+  const emergencyStop = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      (window as any).assistantMacCompanion?.emergencyStop?.();
+      const status = await macCall('emergency-stop', { reason: 'Emergency stop clicked in Settings' });
+      applyStatus(status);
+      setNote('Emergency stop activated. All Mac Control permissions turned off.');
+      broadcastUpdate();
+    } catch (e) {
+      setNote((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startPairing = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const res = await macCall('pair/start', { deviceName: 'My Mac' });
+      setPairingCode(res.pairingCode);
+      if ((window as any).assistantMacCompanion?.pair) {
+        (window as any).assistantMacCompanion.pair(res.pairingCode, window.location.origin);
+        setNote('Pairing with this Mac…');
+      } else {
+        setNote('Enter this code in the Mac app (Server → Pair This Mac…).');
+      }
+    } catch (e) {
+      setNote((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const revokePairing = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      const status = await macCall('revoke', {});
+      applyStatus(status);
+      setPairingCode(null);
+      setNote('Mac pairing revoked.');
+      broadcastUpdate();
+    } catch (e) {
+      setNote((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addRoot = async () => {
+    const trimmed = newRoot.trim();
+    if (!trimmed) return;
+    const nextRoots = [...new Set([...roots, trimmed])];
+    setNewRoot('');
+    await setMacEnabled(enabled, grants, nextRoots);
+  };
+
+  const removeRoot = async (target: string) => {
+    const nextRoots = roots.filter((r) => r !== target);
+    await setMacEnabled(enabled, grants, nextRoots);
+  };
+
+  const statusLabel = connected && enabled
+    ? 'Enabled · Online'
+    : connected
+      ? 'Disabled · Standby'
+      : paired
+        ? `${enabled ? 'Enabled' : 'Disabled'} · Offline`
+        : 'Not paired';
+
+  return (
+    <>
+      <PageHead
+        title="Mac Control"
+        sub="Let your Bots open, click, type, and quit Mac apps in the background with Cua Driver’s separate cursor while you keep using your mouse and keyboard."
+      />
+      <section className="cfg-section" aria-label="Mac control status">
+        <div className="cfg-section__label">Mac Control (Cua Driver)</div>
+        <div className="cfg-card">
+          <div className="cfg-row" style={{ flexWrap: 'wrap', gap: 10 }}>
+            <span className={`computer-status-dot is-${connected && enabled ? 'on' : connected ? 'busy' : 'off'}`} aria-hidden />
+            <div className="cfg-row__text">
+              <div className="cfg-row__title" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span>{paired ? (deviceName || 'My Mac') : 'Mac Companion'}</span>
+                <span className={`cfg-chip${connected && enabled ? '' : ' cfg-chip--muted'}`}>{statusLabel}</span>
+                {connected && (
+                  <span className={`cfg-chip${cuaInstalled ? '' : ' cfg-chip--warn'}`}>
+                    {cuaInstalled ? 'Background cursor ready' : 'Cua Driver not detected'}
+                  </span>
+                )}
+              </div>
+              <div className="cfg-row__sub">
+                {paired
+                  ? 'Use Enable and Disable to turn Mac Control on or off at any time without losing your saved capabilities.'
+                  : 'Pair your Mac to allow background window snapshots, app launching, clicking, and typing.'}
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+              {!paired ? (
+                <button type="button" className="cfg-btn cfg-btn--primary" disabled={busy} onClick={() => void startPairing()}>
+                  {busy ? 'Pairing…' : 'Pair this Mac'}
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className={!enabled ? 'cfg-btn cfg-btn--primary' : 'cfg-btn cfg-btn--secondary'}
+                    disabled={busy || enabled}
+                    onClick={() => void setMacEnabled(true)}
+                  >
+                    Enable
+                  </button>
+                  <button
+                    type="button"
+                    className={enabled ? 'cfg-btn cfg-btn--primary' : 'cfg-btn cfg-btn--secondary'}
+                    disabled={busy || !enabled}
+                    onClick={() => void setMacEnabled(false)}
+                  >
+                    Disable
+                  </button>
+                  {enabled && (
+                    <button
+                      type="button"
+                      className="cfg-btn cfg-btn--danger"
+                      disabled={busy}
+                      onClick={() => void emergencyStop()}
+                    >
+                      Emergency stop
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+
+          {pairingCode && (
+            <div className="cfg-row__sub" style={{ marginTop: 8 }}>
+              Pairing code: <code className="cfg-code">{pairingCode}</code> — enter this in the Mac app (<b>Server → Pair This Mac…</b>).
+            </div>
+          )}
+          {note ? <div className="cfg-field__hint" role="status" style={{ marginTop: 8 }}>{note}</div> : null}
+        </div>
+      </section>
+
+      <section className="cfg-section" aria-label="Bots with Mac Control access">
+        <div className="cfg-row" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, padding: 0 }}>
+          <div className="cfg-section__label" style={{ margin: 0 }}>Bots with Mac Control access</div>
+          {bots.length > 1 && (
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="cfg-btn cfg-btn--secondary"
+                disabled={botBusy !== null || bots.every((b) => b.macControl ?? true)}
+                onClick={() => void setAllBotsMacControl(true)}
+              >
+                Enable all
+              </button>
+              <button
+                type="button"
+                className="cfg-btn cfg-btn--secondary"
+                disabled={botBusy !== null || bots.every((b) => !(b.macControl ?? true))}
+                onClick={() => void setAllBotsMacControl(false)}
+              >
+                Disable all
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="cfg-card">
+          {bots.length === 0 ? (
+            <div className="cfg-empty cfg-empty--flat">No Bots yet.</div>
+          ) : (
+            bots.map((b) => {
+              const allowed = b.macControl ?? true;
+              return (
+                <div className="cfg-row" key={b.id}>
+                  <BotAvatarFor bot={b} size={28} />
+                  <div className="cfg-row__text">
+                    <div className="cfg-row__title">{b.name}{b.label ? ` · ${b.label}` : ''}</div>
+                    <div className="cfg-row__sub">
+                      {!enabled
+                        ? (allowed ? 'Allowed (waiting for Mac Control to be enabled above).' : 'Disabled for this Bot.')
+                        : (allowed ? 'Can use Mac Control and background cursor tools.' : 'Blocked from using Mac Control tools.')}
+                    </div>
+                  </div>
+                  <Switch
+                    on={allowed}
+                    disabled={botBusy === b.id || botBusy === 'all'}
+                    label={`Mac Control for ${b.name}`}
+                    onChange={(on) => void toggleBotMacControl(b, on)}
+                  />
+                </div>
+              );
+            })
+          )}
+        </div>
+        <div className="cfg-field__hint" role="status">
+          {botNote ?? 'Any new Bot you create has Mac Control enabled by default. Turn off a Bot here to prevent it from seeing or calling any Mac tools.'}
+        </div>
+      </section>
+
+      {paired && (
+        <section className="cfg-section" aria-label="Mac capabilities and folders">
+          <div className="cfg-section__label">Allowed Mac capabilities</div>
+          <div className="cfg-card">
+            {tcc && (!tcc.screenRecording || !tcc.accessibility) && (
+              <div className="cfg-error cfg-error--inset" style={{ marginBottom: 10 }}>
+                {!tcc.screenRecording ? <div>{tcc.guidance?.screenRecording ?? 'Enable Screen Recording in macOS System Settings.'}</div> : null}
+                {!tcc.accessibility ? <div>{tcc.guidance?.accessibility ?? 'Enable Accessibility in macOS System Settings.'}</div> : null}
+              </div>
+            )}
+
+            {MAC_CAPABILITY_ROWS.map(([key, title, sub]) => (
+              <div className="cfg-row" key={key}>
+                <div className="cfg-row__text">
+                  <div className="cfg-row__title">{title}</div>
+                  <div className="cfg-row__sub">{sub}</div>
+                </div>
+                <Switch
+                  on={!!grants[key]}
+                  disabled={busy || !paired}
+                  label={title}
+                  onChange={(checked) => void setMacEnabled(enabled, { ...grants, [key]: checked })}
+                />
+              </div>
+            ))}
+
+            <div style={{ borderTop: '0.5px solid var(--color-border-tertiary)', marginTop: 12, paddingTop: 12 }}>
+              <div className="cfg-row__title">Approved Mac folders</div>
+              <div className="cfg-row__sub" style={{ marginBottom: 8 }}>File reading and editing are strictly restricted to folders listed here.</div>
+              {roots.length === 0 ? (
+                <div className="cfg-row__sub" style={{ marginBottom: 8 }}>No folders approved yet.</div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 8 }}>
+                  {roots.map((root) => (
+                    <div className="cfg-row" key={root} style={{ padding: '4px 0' }}>
+                      <code className="cfg-code" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis' }}>{root}</code>
+                      <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={() => void removeRoot(root)}>Remove</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="cfg-row" style={{ gap: 8 }}>
+                <input
+                  className="text-input"
+                  type="text"
+                  value={newRoot}
+                  placeholder="/Users/you/Documents/Project"
+                  disabled={busy}
+                  onChange={(e) => setNewRoot(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void addRoot(); } }}
+                />
+                <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy || !newRoot.trim()} onClick={() => void addRoot()}>
+                  Add folder
+                </button>
+              </div>
+            </div>
+
+            <div className="cfg-row" style={{ borderTop: '0.5px solid var(--color-border-tertiary)', marginTop: 12, paddingTop: 12, justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <span className="cfg-row__sub">Paired device: <b>{deviceName || 'My Mac'}</b> ({connected ? 'Relay online' : 'Relay offline'})</span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button type="button" className="cfg-btn cfg-btn--secondary" disabled={busy} onClick={() => void loadStatus()}>Refresh status</button>
+                <ConfirmButton className="cfg-btn cfg-btn--secondary" confirmLabel="Revoke pairing" disabled={busy} onConfirm={revokePairing}>
+                  Revoke Mac pairing
+                </ConfirmButton>
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
 
 function ComputerSection() {
   const computer = useStore((s) => s.computer);
@@ -641,6 +1054,8 @@ function ComputerSection() {
           {note && <div className="cfg-error cfg-error--inset">{note}</div>}
         </div>
       </section>
+
+      <ServerUsagePanel />
 
       <section className="cfg-section">
         <div className="cfg-section__label">Screens in use</div>
@@ -801,22 +1216,34 @@ function PermissionsSection() {
 
 function AppsSection() {
   const version = useStore((s) => s.connectionsVersion);
-  const [apps, setApps] = useState<Toolkit[] | null>(null);
-  useEffect(() => { configApi.connectedApps().then((r) => setApps(r.connectedApps ?? [])).catch(() => setApps([])); }, [version]);
-  const openApps = () => { useConfigUI.getState().closeAppSettings(); useStore.getState().setModal('apps'); };
+  const [catalogState, setCatalogState] = useState<{ configured: boolean; connectedApps: Toolkit[] } | null>(null);
+  useEffect(() => {
+    configApi.connectedApps()
+      .then((r) => setCatalogState({ configured: r.configured ?? false, connectedApps: r.connectedApps ?? [] }))
+      .catch(() => setCatalogState({ configured: false, connectedApps: [] }));
+  }, [version]);
+  const openApps = () => useStore.getState().setModal('apps');
+  const connectedApps = catalogState?.connectedApps ?? [];
   return (
     <>
-      <PageHead title="Connected apps" sub="Apps your Bots can use for you, like email, calendar and docs." />
+      <PageHead title="Connected apps" sub="Connect apps your Bots can use for you." />
+      <ConnectorsSection appPicker />
       <section className="cfg-section">
         <div className="cfg-card">
           <div className="cfg-row">
             <div className="cfg-row__text">
-              <div className="cfg-row__title">{apps === null ? 'Checking…' : apps.length ? `${apps.length} app${apps.length === 1 ? '' : 's'} connected` : 'No apps connected yet'}</div>
-              <div className="cfg-row__sub">Bots ask before doing anything that changes data in an app.</div>
+              <div className="cfg-row__title">
+                {connectedApps.length > 0 ? `App catalog (${connectedApps.length} connected)` : 'App catalog'}
+              </div>
+              <div className="cfg-row__sub">
+                {catalogState && !catalogState.configured
+                  ? 'Browse apps and add a Composio API key to connect catalog apps.'
+                  : 'Find and manage apps such as Shopify, Microsoft 365, and Slack.'}
+              </div>
             </div>
-            <button type="button" className="cfg-btn cfg-btn--primary" onClick={openApps}>{apps?.length ? 'Manage apps' : 'Connect apps'}</button>
+            <button type="button" className="cfg-btn cfg-btn--primary" onClick={openApps}>Browse apps</button>
           </div>
-          {apps?.map((a) => (
+          {connectedApps.map((a) => (
             <div key={a.slug} className="cfg-row">
               <ToolkitLogo name={a.name} logo={a.logo} size={28} radius={7} />
               <div className="cfg-row__text">

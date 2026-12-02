@@ -1,4 +1,5 @@
 // GET /api/llm/usage: usage remaining per connected AI account, cached ~60s per user.
+import { randomUUID } from 'node:crypto';
 import { db } from './db.js';
 import { codex } from './providers/codex.js';
 import { accountClient, codexUsageKey, markAccountAuthError, migrateAccounts, type AccountRow } from './providers/accounts.js';
@@ -7,7 +8,7 @@ import {
   COHERE_TRIAL_MONTHLY, COHERE_TRIAL_MONTH_MINS, GEMINI_OAUTH_FREE_DAILY, clearUsageOverride, codexUsage, estimatedPeriodUsage,
   estimatedUsage, geminiQuotaUsage, headerUsageFor, nextPacificMidnight, nextPacificMonthStart,
   noCreditsUsage, onUsageChanged, pushedCodexUsage, reconnectUsage, requestsThisMonth, requestsToday,
-  requestsTodayForModel, unknownUsage, usageOverride, watchCodexRateLimits, type AccountUsage,
+  requestsTodayForModel, setPushedCodexUsage, unknownUsage, usageOverride, watchCodexRateLimits, type AccountUsage,
 } from './providers/usage.js';
 import { fetchAgyQuota } from './providers/antigravity.js';
 import { geminiApiFreeLimits } from './providers/llm-models.js';
@@ -25,15 +26,18 @@ watchCodexRateLimits('codex:legacy', codex);
 
 const withTimeout = <T,>(p: Promise<T>, ms: number) => Promise.race([p, new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))]);
 
-async function codexAccountUsage(key: string, client: { request(method: string, params?: unknown, timeout?: number): Promise<any>; start(): Promise<void> }): Promise<AccountUsage> {
+async function codexAccountUsage(key: string, client: { request(method: string, params?: unknown, timeout?: number): Promise<any>; start(): Promise<void> }, force = false): Promise<AccountUsage> {
   const fresh = pushedCodexUsage(key);
-  if (fresh && Date.now() - fresh.at < TTL) return fresh;
+  if (!force && fresh && Date.now() - fresh.at < TTL && fresh.resetCredits !== undefined) return fresh;
   try {
     await withTimeout(client.start(), 8000);
     const usage = codexUsage(await client.request('account/rateLimits/read', {}, 8000));
-    if (usage) return usage;
+    if (usage) {
+      setPushedCodexUsage(key, usage);
+      return usage;
+    }
   } catch { /* fall through */ }
-  return fresh ?? unknownUsage('ChatGPT did not report usage right now.');
+  return (!force ? fresh : null) ?? fresh ?? unknownUsage('ChatGPT did not report usage right now.');
 }
 
 async function geminiAccountUsage(row: AccountRow): Promise<AccountUsage> {
@@ -110,11 +114,11 @@ async function customAccountUsage(row: AccountRow): Promise<AccountUsage> {
   return { ...unknownUsage(`This provider does not report remaining usage. This app sent ${today} request${today === 1 ? '' : 's'} today.`), source: 'local', requestsToday: today };
 }
 
-async function accountUsage(row: AccountRow): Promise<AccountUsage> {
+async function accountUsage(row: AccountRow, force = false): Promise<AccountUsage> {
   const connected = row.state === 'connected' || row.state === 'verified' || (row.kind === 'chatgpt' && row.legacy === 1);
   if (row.state === 'error') return reconnectUsage(row.last_error || 'The last request to this account failed to sign in. Reconnect it in Settings → AI models.');
   if (!connected) return unknownUsage('Not connected.');
-  if (row.kind === 'chatgpt') return codexAccountUsage(codexUsageKey(row), accountClient(row));
+  if (row.kind === 'chatgpt') return codexAccountUsage(codexUsageKey(row), accountClient(row), force);
   if (row.kind === 'antigravity') {
     const today = requestsToday(row.id);
     const live = await withTimeout(fetchAgyQuota(row.id, row.model, AbortSignal.timeout(8000)), 9000).catch(() => null);
@@ -139,19 +143,58 @@ async function accountUsage(row: AccountRow): Promise<AccountUsage> {
   return customAccountUsage(row);
 }
 
-async function build(userId: string): Promise<UsageReport> {
+async function build(userId: string, force = false): Promise<UsageReport> {
   migrateAccounts(userId);
   const rows = db.prepare('SELECT * FROM ai_accounts WHERE user_id=? ORDER BY created_at,id').all(userId) as AccountRow[];
-  const entries = await Promise.all(rows.map(async (row) => [row.id, await accountUsage(row).catch(() => unknownUsage('Usage unavailable.'))] as const));
-  const chatgpt = rows.some((r) => r.kind === 'chatgpt') ? null : await codexAccountUsage('codex:legacy', codex).catch(() => null);
+  const entries = await Promise.all(rows.map(async (row) => [row.id, await accountUsage(row, force).catch(() => unknownUsage('Usage unavailable.'))] as const));
+  const chatgpt = rows.some((r) => r.kind === 'chatgpt') ? null : await codexAccountUsage('codex:legacy', codex, force).catch(() => null);
   return { accounts: Object.fromEntries(entries), chatgpt, at: Date.now() };
 }
 
 export function usageForUser(userId: string, force = false): Promise<UsageReport> {
   const hit = cache.get(userId);
   if (!force && hit && Date.now() - hit.at < TTL) return hit.value;
-  const value = build(userId);
+  const value = build(userId, force);
   cache.set(userId, { at: Date.now(), value });
   value.catch(() => cache.delete(userId));
   return value;
+}
+
+export type ConsumeResetCreditOutcome = 'reset' | 'nothingToReset' | 'noCredit' | 'alreadyRedeemed';
+
+export async function consumeCodexUsageRefresh(
+  userId: string,
+  accountId?: string | null,
+  creditId?: string | null,
+): Promise<{ outcome: ConsumeResetCreditOutcome; message: string; usage: UsageReport }> {
+  migrateAccounts(userId);
+  let row: AccountRow | undefined;
+  if (accountId) {
+    row = db.prepare('SELECT * FROM ai_accounts WHERE user_id=? AND id=?').get(userId, accountId) as AccountRow | undefined;
+    if (!row) throw new Error('Account not found.');
+    if (row.kind !== 'chatgpt') throw new Error('Only ChatGPT accounts support Codex usage refresh credits.');
+  } else {
+    row = db.prepare("SELECT * FROM ai_accounts WHERE user_id=? AND kind='chatgpt' ORDER BY created_at,id LIMIT 1").get(userId) as AccountRow | undefined;
+  }
+
+  const client = row ? accountClient(row) : codex;
+  const key = row ? codexUsageKey(row) : 'codex:legacy';
+  await withTimeout(client.start(), 8000);
+  const params: { idempotencyKey: string; creditId?: string } = { idempotencyKey: randomUUID() };
+  if (creditId && creditId.trim()) params.creditId = creditId.trim();
+  const res = await client.request('account/rateLimitResetCredit/consume', params, 15_000) as { outcome?: string } | null;
+  const outcome = (res?.outcome ?? 'reset') as ConsumeResetCreditOutcome;
+  setPushedCodexUsage(key, null);
+  if (row) clearUsageOverride(row.id);
+  const usage = await usageForUser(userId, true);
+  const label = row?.label || 'ChatGPT';
+  const message =
+    outcome === 'reset'
+      ? `Used 1 usage refresh credit on ${label}. Quota limits have been reset.`
+      : outcome === 'nothingToReset'
+        ? `Nothing to reset right now on ${label} — your usage allowance is still available (no refresh credit was used).`
+        : outcome === 'noCredit'
+          ? `No usage refresh credits are available on ${label}.`
+          : `That usage refresh credit on ${label} was already redeemed.`;
+  return { outcome, message, usage };
 }

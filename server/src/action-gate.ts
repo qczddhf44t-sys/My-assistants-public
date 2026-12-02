@@ -15,7 +15,9 @@ export type ActionKind = 'computer' | 'shell' | 'file' | 'browser' | 'mail' | 'm
 /** Tools that only read, ask or show something. Everything not listed (and every unknown tool) is an action. */
 const NON_ACTIONS = new Set([
   'agenda', 'read_email', 'search_email', 'search_web', 'read_web', 'interpret_social_media', 'computer_screenshot', 'mac_status', 'mac_files_list', 'mac_files_read', 'mac_screenshot', 'mac_active_context', 'mac_screen_ocr',
+  'mac_background_windows', 'mac_background_snapshot',
   'github_list_repos', 'github_read_file', 'github_search_code', 'github_issues_prs', 'github_recent_commits',
+  'attach_media', 'open_reference_image', 'copy_file_to_desktop', 'collect_avatar_video', 'list_avatar_voices',
   'list_files', 'read_file', 'recall', 'list_reminders', 'list_event_triggers', 'list_routines', 'list_tasks', 'list_subagents', 'list_secrets',
   'ask_user', 'stay_silent', 'request_app_connection', 'request_secret',
   // Internal progress tracking shown in the side panel; no effect outside the app.
@@ -26,6 +28,7 @@ const NON_ACTIONS = new Set([
 const BUILTIN_KIND: Record<string, ActionKind> = {
   computer_click: 'computer', computer_type: 'computer', computer_key: 'computer', computer_scroll: 'computer', computer_drag: 'computer',
   mac_click: 'computer', mac_type: 'computer', mac_key: 'computer', mac_open_app: 'computer',
+  mac_background_click: 'computer', mac_background_type: 'computer', mac_background_launch: 'computer', mac_background_quit: 'computer',
   shell: 'shell', mac_shell: 'shell',
   save_file: 'file', mac_files_write: 'file',
   open_browser: 'browser', mac_open_browser: 'browser',
@@ -35,7 +38,7 @@ const BUILTIN_KIND: Record<string, ActionKind> = {
   create_reminder: 'schedule', create_routine: 'schedule', create_event_routine: 'schedule', update_routine: 'schedule', delete_routine: 'schedule', set_checkins: 'schedule',
   remember: 'memory', forget_memory: 'memory',
   connect_ai_account_with_secret: 'account',
-  github_write: 'app',
+  github_write: 'app', render_avatar_video: 'app',
 };
 
 const KIND_LABEL: Record<ActionKind, string> = {

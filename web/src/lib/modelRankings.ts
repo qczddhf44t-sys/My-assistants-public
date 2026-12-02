@@ -8,11 +8,14 @@ export const MODEL_TASKS: { id: ModelTaskId; label: string; short: string }[] = 
   { id: 'long_docs', label: 'Long docs', short: 'Long docs' },
 ];
 
+export type RankEntry = { provider: string; model: string; accountId?: string };
+
 export type RankedCandidate = {
   provider: string;
   model: string;
   displayName: string;
   accountId: string;
+  rankAccountId?: string;
   accountLabel: string;
   connected: boolean;
   available: boolean;
@@ -25,7 +28,7 @@ export type ModelTag = { task: ModelTaskId; label: string; short: string; rank: 
 
 export type RankingsPayload = {
   tasks: { id: ModelTaskId; label: string; short: string; ranks: RankedCandidate[]; unranked: RankedCandidate[] }[];
-  tags: { provider: string; model: string; tags: ModelTag[] }[];
+  tags: (RankEntry & { tags: ModelTag[] })[];
 };
 
 function norm(id: string): string {
@@ -41,18 +44,19 @@ function idsMatch(a: string, b: string): boolean {
   return false;
 }
 
-export function tagsForModel(payload: RankingsPayload | null | undefined, provider: string, model: string): ModelTag[] {
+export function tagsForModel(payload: RankingsPayload | null | undefined, provider: string, model: string, accountId?: string): ModelTag[] {
   if (!payload) return [];
   const family = String(provider || '').toLowerCase();
-  const found = payload.tags.find((t) => t.provider === family && idsMatch(t.model, model));
+  const matches = payload.tags.filter((t) => t.provider === family && idsMatch(t.model, model));
+  const found = matches.find((t) => t.accountId === accountId) ?? matches.find((t) => !t.accountId);
   return found?.tags ?? [];
 }
 
 /** Best rank for each task among an account's models, then by rank. */
-export function tagsForAccount(payload: RankingsPayload | null | undefined, provider: string, models: { id: string }[]): ModelTag[] {
+export function tagsForAccount(payload: RankingsPayload | null | undefined, provider: string, models: { id: string }[], accountId?: string): ModelTag[] {
   const best = new Map<ModelTaskId, ModelTag>();
   for (const model of models) {
-    for (const tag of tagsForModel(payload, provider, model.id)) {
+    for (const tag of tagsForModel(payload, provider, model.id, accountId)) {
       const prev = best.get(tag.task);
       if (!prev || tag.rank < prev.rank) best.set(tag.task, tag);
     }

@@ -1,15 +1,18 @@
 import { containsSecret } from './privacy.js';
 import { Hono } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { Cron } from 'croner';
 import { db, now } from './db.js';
 import { env } from './env.js';
 import { requireUser, type AuthVars } from './lib/auth.js';
 import { activeJob, addInstruction, jobById } from './jobs.js';
 import { desktopRequest } from './providers/computer.js';
+import { clipboardScreen, validClipboardSession } from './takeover.js';
 import { controlJob } from './agent/loop.js';
 import { codex } from './providers/codex.js';
 import { cachedChatgptModels, loadChatgptModels, setChatgptModelCache } from './providers/codex-models.js';
 import { listArtifacts, readArtifact, saveArtifact } from './artifacts.js';
+import { syncArtifactToDesktopBestEffort } from './desktop-files.js';
 import { newId } from './lib/ids.js';
 import { hub } from './lib/hub.js';
 import { getBotRow, toRoutine } from './store.js';
@@ -120,7 +123,32 @@ assistantApi.post('/daily-summary/run',c => {fireCheckin(c.get('user').id,0,true
 assistantApi.get('/bots/:id/artifacts',c => ownBot(c.get('user').id,c.req.param('id')) ? c.json({files:listArtifacts(c.req.param('id'))}) : c.json({error:'Not found'},404));
 assistantApi.get('/bots/:id/artifacts/:name',c => {
   if (!ownBot(c.get('user').id,c.req.param('id'))) return c.json({error:'Not found'},404);
-  try {const body=readArtifact(c.req.param('id'),c.req.param('name'));return c.body(body,200,{'Content-Type':mimeForArtifact(c.req.param('name'),body),'Content-Length':String(body.length),'Content-Disposition':`attachment; filename="${c.req.param('name')}"`,'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'});} catch {return c.json({error:'File not found'},404);}
+  try {
+    const name = c.req.param('name');
+    const body = readArtifact(c.req.param('id'), name);
+    const mime = mimeForArtifact(name, body);
+    const video = mime === 'video/mp4' || mime === 'video/webm';
+    const inline = c.req.query('inline') === '1' && (video || ['image/png','image/jpeg','image/webp','image/gif'].includes(mime));
+    const headers: Record<string, string> = {
+      'Content-Type': mime,
+      'Content-Length': String(body.length),
+      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${name}"`,
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    };
+    if (inline && video) {
+      headers['Accept-Ranges'] = 'bytes';
+      const range = c.req.header('Range');
+      if (range) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+        const start = match?.[1] ? Number(match[1]) : Math.max(0, body.length - Number(match?.[2]));
+        const end = match?.[1] && match[2] ? Math.min(Number(match[2]), body.length - 1) : body.length - 1;
+        if (!match || !Number.isSafeInteger(start) || start > end) return c.body(null, 416, { 'Content-Range': `bytes */${body.length}` });
+        return c.body(body.subarray(start, end + 1), 206, { ...headers, 'Content-Length': String(end - start + 1), 'Content-Range': `bytes ${start}-${end}/${body.length}` });
+      }
+    }
+    return c.body(body, 200, headers);
+  } catch { return c.json({error:'File not found'},404); }
 });
 assistantApi.post('/bots/:id/uploads',async c => {
   const bot=ownBot(c.get('user').id,c.req.param('id'));if(!bot)return c.json({error:'Not found'},404);
@@ -129,7 +157,8 @@ assistantApi.post('/bots/:id/uploads',async c => {
     const isVideoLike = file instanceof File && (file.type.startsWith('video/') || /\.(mp4|mov|m4v|webm)$/i.test(file.name));
     const maxBytes = isVideoLike ? 25_000_000 : 5_000_000;
     if(!(file instanceof File)||file.size===0||file.size>maxBytes)return c.json({error:isVideoLike?'Pick a video clip of 25 MB or less.':'Pick a file of 5 MB or less.'},400);
-    const buffer=Buffer.from(await file.arrayBuffer());const inspected=await inspectUpload(file.name,file.type,buffer);const saved=saveArtifact(bot.id,file.name,buffer);
+    const buffer=Buffer.from(await file.arrayBuffer());const inspected=await inspectUpload(file.name,file.type,buffer);const saved=saveArtifact(bot.id,file.name,buffer,maxBytes);
+    syncArtifactToDesktopBestEffort(bot.id,saved.name,buffer);
     return c.json({...saved,mime:inspected.mime,kind:inspected.kind,extractedText:inspected.extractedText});
   } catch(error){return c.json({error:(error as Error).message},400);}
 });
@@ -160,6 +189,27 @@ assistantApi.post('/bots/:id/routines',async c => {
   try {const check=new Cron(b.schedule,{paused:true,timezone:'Europe/Paris'});check.stop();}catch{return c.json({error:'Invalid schedule'},400);}
   const id=newId('rt');db.prepare("INSERT INTO routines(id,bot_id,name,prompt,schedule,timezone,enabled,created_at) VALUES (?,?,?,?,?,'Europe/Paris',1,?)").run(id,bot.id,b.name,b.prompt,b.schedule,now());
   const routine=toRoutine(db.prepare('SELECT * FROM routines WHERE id=?').get(id));scheduleRoutine(routine);hub.emit(bot.user_id,{type:'routines',botId:bot.id});return c.json({routine});
+});
+
+assistantApi.post('/bots/:id/desktop/paste', bodyLimit({ maxSize: 400_000 }), async c => {
+  const userId = c.get('user').id;
+  const bot = ownBot(userId, c.req.param('id'));
+  if (!bot) return c.json({ error: 'Not found' }, 404);
+  if (env.computerProvider !== 'self-hosted') return c.json({ error: 'Native paste requires the self-hosted desktop' }, 409);
+  if (!c.req.header('Content-Type')?.toLowerCase().startsWith('application/json')) return c.json({ error: 'Expected JSON' }, 415);
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body.session !== 'string' || !validClipboardSession(body.session) || typeof body.text !== 'string'
+      || !body.text || body.text.includes('\0') || Buffer.byteLength(body.text, 'utf8') > 65536) {
+    return c.json({ error: 'Paste between 1 byte and 64 KB of plain text' }, 400);
+  }
+  const screenId = clipboardScreen(body.session, userId, bot.id);
+  if (!screenId) return c.json({ error: 'Take control of this computer again before pasting' }, 409);
+  try {
+    await desktopRequest(screenId, 'paste', { text: body.text, terminal: body.terminal === true });
+    return c.json({ ok: true });
+  } catch {
+    return c.json({ error: 'The remote desktop could not paste the text. Reconnect and try again.' }, 502);
+  }
 });
 
 assistantApi.post('/bots/:id/desktop/upload',async c=>{

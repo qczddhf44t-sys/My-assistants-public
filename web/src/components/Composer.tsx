@@ -86,9 +86,23 @@ export function Composer({ bot, running, dropHandlerRef }: { bot: Bot; running: 
   const updateMacControl = async (enabled: boolean, permissions = macGrants, roots = macRoots) => {
     setMacBusy(true);
     try {
-      const status = await macRequest('permissions', { enabled, permissions, roots });
+      let effectivePermissions = permissions;
+      if (enabled && !permissions['computer'] && !permissions['computer.input'] && !permissions['apps']) {
+        effectivePermissions = {
+          ...permissions,
+          computer: true,
+          screenshot: true,
+          'computer.input': true,
+          input: true,
+          mouse: true,
+          keyboard: true,
+          apps: true,
+        };
+      }
+      const status = await macRequest('permissions', { enabled, permissions: effectivePermissions, roots });
       applyMacStatus(status);
-      setMacNotice(enabled ? 'Mac access is on.' : 'Mac access stopped.');
+      setMacNotice(enabled ? 'Mac access is on.' : 'Mac access disabled.');
+      window.dispatchEvent(new Event('assistant-mac-companion-updated'));
     } catch (e) {
       setMacNotice((e as Error).message);
     } finally {
@@ -493,6 +507,24 @@ export function Composer({ bot, running, dropHandlerRef }: { bot: Bot; running: 
                 <strong>{macAccess ? 'Enabled' : 'Disabled'}</strong>
               </div>
               <div className="composer__mac-actions">
+                {macPaired && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={macBusy || macAccess}
+                      onClick={() => void updateMacControl(true)}
+                    >
+                      {macBusy && !macAccess ? 'Working…' : 'Enable'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={macBusy || !macAccess}
+                      onClick={() => void updateMacControl(false)}
+                    >
+                      {macBusy && macAccess ? 'Working…' : 'Disable'}
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   className="composer__mac-stop"
@@ -501,15 +533,6 @@ export function Composer({ bot, running, dropHandlerRef }: { bot: Bot; running: 
                 >
                   Emergency stop
                 </button>
-                {macPaired && !macAccess && (
-                  <button
-                    type="button"
-                    disabled={macBusy}
-                    onClick={() => void updateMacControl(true)}
-                  >
-                    {macBusy ? 'Working…' : 'Enable Mac access'}
-                  </button>
-                )}
               </div>
               <div className="composer__mac-pair">
                 {!macPaired ? (

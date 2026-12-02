@@ -54,7 +54,9 @@ export function chatModelOptions(status: LlmStatusLike | null | undefined, curre
 // ── Two-level picker: provider connections first, then that connection's models ──────────────
 
 export interface UsageWindowLike { label: string; usedPercent: number; resetsAt: number | null }
-export interface AccountUsageLike { remainingPercent: number | null; estimated: boolean; source: string; windows: UsageWindowLike[]; requestsToday?: number; note?: string; needsReconnect?: boolean }
+export interface UsageResetCreditLike { id: string; title: string | null; description?: string | null; status?: string; grantedAt?: number | null; expiresAt: number | null }
+export interface UsageResetCreditsLike { availableCount: number; credits: UsageResetCreditLike[] }
+export interface AccountUsageLike { remainingPercent: number | null; estimated: boolean; source: string; windows: UsageWindowLike[]; resetCredits?: UsageResetCreditsLike | null; requestsToday?: number; note?: string; needsReconnect?: boolean }
 export interface UsageReportLike { accounts: Record<string, AccountUsageLike>; chatgpt: AccountUsageLike | null }
 export interface PickerAccountLike { id: string; provider: string; kind: string; label: string; identity?: string | null; model: string; models: { id: string; displayName: string; isDefault?: boolean; available?: boolean; hint?: string }[]; connected: boolean; state?: string; error?: string | null; authMode?: string; activeAuth?: 'oauth' | 'api_key' | null; hasApiKey?: boolean; hasGoogleSignIn?: boolean; entitlement?: string | null }
 
@@ -159,16 +161,48 @@ export function formatReset(at: number | null, nowMs = Date.now(), timeZone = 'E
   return `resets ${fmt.format(at)}`;
 }
 
-/** Tooltip text: one line per window, then any note. Honest about unknown/estimated values. */
+export function formatExpiry(at: number | null, nowMs = Date.now(), timeZone = 'Europe/Paris'): string {
+  if (!at) return 'no expiry';
+  const sameDay = new Intl.DateTimeFormat('en-CA', { timeZone }).format(at) === new Intl.DateTimeFormat('en-CA', { timeZone }).format(nowMs);
+  const fmt = new Intl.DateTimeFormat('en-GB', sameDay ? { timeZone, hour: '2-digit', minute: '2-digit' } : { timeZone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return `expires ${fmt.format(at)}`;
+}
+
+export function resetCreditsLines(rc: UsageResetCreditsLike | null | undefined, nowMs = Date.now()): string[] {
+  if (!rc) return [];
+  const count = Math.max(0, Math.round(rc.availableCount ?? 0));
+  const lines: string[] = [`Usage refreshes available: ${count}`];
+  const list = Array.isArray(rc.credits) ? rc.credits : [];
+  list.forEach((c, idx) => {
+    const label = c.title || 'Full reset';
+    const exp = c.expiresAt ? ` · ${formatExpiry(c.expiresAt, nowMs)}` : '';
+    lines.push(`Refresh #${idx + 1}: ${label}${exp}`);
+  });
+  return lines;
+}
+
+/** Tooltip text: one line per window, any usage refresh credits & expiry dates, then any note. Honest about unknown/estimated values. */
 export function usageTooltip(u: AccountUsageLike | null | undefined, nowMs = Date.now()): string {
   if (!u) return 'Usage loading…';
   const lines: string[] = [];
   if (u.remainingPercent === 0) lines.push(u.windows[0]?.resetsAt ? `Limit reached · ${formatReset(u.windows[0].resetsAt, nowMs)}` : (u.note && /no credits/i.test(u.note) ? 'No credits' : 'Limit reached'));
   lines.push(...u.windows.map((w) => `${w.label}: ${100 - w.usedPercent}% left${w.resetsAt ? ` · ${formatReset(w.resetsAt, nowMs)}` : ''}`));
   if (u.remainingPercent == null && !u.windows.length) lines.push('Remaining usage: unknown');
+  if (u.resetCredits) lines.push(...resetCreditsLines(u.resetCredits, nowMs));
   if (u.note) lines.push(u.note);
   else if (u.estimated) lines.push('Estimated from this app’s own request count.');
   return lines.join('\n');
+}
+
+/** Hover tooltip for the models and usage refresh buttons. */
+export function usageRefreshTooltip(u: AccountUsageLike | null | undefined, nowMs = Date.now()): string {
+  if (!u) return 'Check for new models and refresh live usage for this account';
+  const base = usageTooltip(u, nowMs);
+  const count = u.resetCredits?.availableCount ?? 0;
+  const hint = count > 0
+    ? `Check for new models and refresh live usage (${count} usage refresh${count === 1 ? '' : 'es'} available to reset quota)`
+    : 'Check for new models and refresh live usage';
+  return base ? `${base}\n${hint}` : hint;
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

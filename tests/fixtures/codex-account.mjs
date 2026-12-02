@@ -14,7 +14,15 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   fs.writeFileSync(file,JSON.stringify({type:'chatgpt',email:`${loginId}@example.test`}));
   event('account/login/completed',{loginId,success:true});
  }else if(method==='account/read')reply(id,{account:fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):null});
- else if(method==='model/list')reply(id,{data:[{id:'test-gpt',model:'test-gpt',displayName:'Test GPT',isDefault:true}]});
+ else if(method==='model/list'){
+  const catalog=path.join(process.env.CODEX_HOME,'fixture-models.json');
+  const data=[{id:'test-gpt',model:'test-gpt',displayName:'Test GPT',isDefault:true}];
+  if (!fs.existsSync(catalog)) reply(id,{data});
+  else if (params.cursor==='new-models') {
+   const models=JSON.parse(fs.readFileSync(catalog,'utf8'));
+   if (models) reply(id,{data:models}); else process.stdout.write(JSON.stringify({id,error:{message:'Catalog unavailable'}})+'\n');
+  } else reply(id,{data,nextCursor:'new-models'});
+ }
  else if(method==='account/logout'){fs.rmSync(file,{force:true});reply(id,{});}
  else if(method==='thread/start')reply(id,{thread:{id:'thread'}});
  else if(method==='turn/start'){

@@ -6,18 +6,21 @@ import { useStore } from './store';
 
 export type Theme = 'system' | 'light' | 'dark';
 export type BotSettingsTab = 'general' | 'skills' | 'memories' | 'routines';
-export type AppSection = 'general' | 'models' | 'connectors' | 'computer' | 'permissions' | 'apps' | 'privacy' | 'account';
+export type AppSection = 'general' | 'mac' | 'models' | 'connectors' | 'computer' | 'permissions' | 'apps' | 'privacy' | 'account';
+export type BuiltInAppId = 'email' | 'github' | 'calendar' | 'google' | 'webSearch';
 
 interface ConfigUI {
   botSettings: { botId: string; tab: BotSettingsTab } | null;
   appSettings: AppSection | null;
+  appSetupTarget: BuiltInAppId | null;
   view: 'chat' | 'tasks';
   theme: Theme;
   /** Bumped by server events (tasks, memories) so open views refetch. Keys: 'tasks', 'memories:<botId>'. */
   versions: Record<string, number>;
   openBotSettings(botId: string, tab?: BotSettingsTab): void;
   closeBotSettings(): void;
-  openAppSettings(section?: AppSection): void;
+  openAppSettings(section?: AppSection, setupTarget?: BuiltInAppId | null): void;
+  clearAppSetupTarget(): void;
   closeAppSettings(): void;
   setView(v: 'chat' | 'tasks'): void;
   setTheme(t: Theme): void;
@@ -40,13 +43,15 @@ export function applyTheme(t: Theme) {
 export const useConfigUI = create<ConfigUI>((set, get) => ({
   botSettings: null,
   appSettings: null,
+  appSetupTarget: null,
   view: 'chat',
   theme: readTheme(),
   versions: {},
   openBotSettings: (botId, tab = 'general') => set({ botSettings: { botId, tab } }),
   closeBotSettings: () => set({ botSettings: null }),
-  openAppSettings: (section = 'general') => set({ appSettings: section }),
-  closeAppSettings: () => set({ appSettings: null }),
+  openAppSettings: (section = 'general', setupTarget = null) => set({ appSettings: section, appSetupTarget: setupTarget }),
+  clearAppSetupTarget: () => set({ appSetupTarget: null }),
+  closeAppSettings: () => set({ appSettings: null, appSetupTarget: null }),
   setView: (view) => set({ view }),
   setTheme: (theme) => {
     try { localStorage.setItem(LS_THEME, theme); } catch { /* ignore */ }
